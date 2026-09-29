@@ -11,14 +11,22 @@ public struct ColorPoints: Equatable, Sendable {
         self.bedtime = bedtime
     }
 
+    public static let minimumKelvin = 1900.0
+    public static let maximumKelvin = 6500.0
     public static let recommended = ColorPoints(daytime: 6500, sunset: 3400, bedtime: 1900)
 
     public static let presets: [(name: String, points: ColorPoints)] = [
         ("Recommended", .recommended),
         ("Halogen", ColorPoints(daytime: 6500, sunset: 4000, bedtime: 2700)),
-        ("Candlelight", ColorPoints(daytime: 6500, sunset: 2300, bedtime: 1500)),
-        ("Ember", ColorPoints(daytime: 5500, sunset: 1900, bedtime: 1200)),
+        ("Candlelight", ColorPoints(daytime: 6500, sunset: 2300, bedtime: 1900)),
+        ("Ember", ColorPoints(daytime: 5500, sunset: 1900, bedtime: 1900)),
     ]
+
+    /// Slider values land on a 50 K step inside the usable range. 1200 K is sodium-lamp yellow.
+    public static func clampedKelvin(_ value: Double) -> Double {
+        let stepped = (min(maximumKelvin, max(minimumKelvin, value)) / 50).rounded() * 50
+        return min(maximumKelvin, max(minimumKelvin, stepped))
+    }
 
     public var presetName: String {
         for preset in Self.presets where preset.points == self {

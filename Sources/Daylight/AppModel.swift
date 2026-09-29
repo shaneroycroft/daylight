@@ -29,6 +29,7 @@ final class AppModel: ObservableObject {
     @Published var pausedUntil: Date?
 
     let gamma = GammaController()
+    var onUpdate: (() -> Void)?
     private let location = LocationService()
     private var timer: Timer?
     private let defaults = UserDefaults.standard
@@ -46,9 +47,9 @@ final class AppModel: ObservableObject {
     }
 
     init() {
-        daytimeK = defaults.object(forKey: Key.day) as? Double ?? 6500
-        sunsetK = defaults.object(forKey: Key.sunset) as? Double ?? 3400
-        bedtimeK = defaults.object(forKey: Key.bed) as? Double ?? 1900
+        daytimeK = ColorPoints.clampedKelvin(defaults.object(forKey: Key.day) as? Double ?? 6500)
+        sunsetK = ColorPoints.clampedKelvin(defaults.object(forKey: Key.sunset) as? Double ?? 3400)
+        bedtimeK = ColorPoints.clampedKelvin(defaults.object(forKey: Key.bed) as? Double ?? 1900)
         wakeMinutes = defaults.object(forKey: Key.wake) as? Int ?? 8 * 60
         let storedPlace = defaults.string(forKey: Key.place) ?? ""
         placeName = storedPlace
@@ -61,6 +62,16 @@ final class AppModel: ObservableObject {
             launchAtLogin = false
         } else {
             launchAtLogin = defaults.bool(forKey: Key.login)
+        }
+        // Keep a saved temperature that was below the floor from coming back as 1200 K.
+        if let stored = defaults.object(forKey: Key.day) as? Double, stored != daytimeK {
+            defaults.set(daytimeK, forKey: Key.day)
+        }
+        if let stored = defaults.object(forKey: Key.sunset) as? Double, stored != sunsetK {
+            defaults.set(sunsetK, forKey: Key.sunset)
+        }
+        if let stored = defaults.object(forKey: Key.bed) as? Double, stored != bedtimeK {
+            defaults.set(bedtimeK, forKey: Key.bed)
         }
         syncLoginStatus()
 
@@ -92,7 +103,7 @@ final class AppModel: ObservableObject {
             }
         }
         set {
-            let stepped = (min(6500, max(1200, newValue)) / 50).rounded() * 50
+            let stepped = ColorPoints.clampedKelvin(newValue)
             switch band {
             case .daytime: daytimeK = stepped
             case .sunset: sunsetK = stepped
@@ -192,6 +203,7 @@ final class AppModel: ObservableObject {
     }
 
     func refresh() {
+        defer { onUpdate?() }
         if let pausedUntil, pausedUntil <= Date() {
             self.pausedUntil = nil
         }

@@ -1,12 +1,9 @@
 import AppKit
-import Combine
-import SwiftUI
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let model = AppModel()
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
-    private var iconCancellable: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -14,7 +11,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            button.image = MenuIcon.image(kelvin: 6500, sunUp: true)
+            button.image = MenuIcon.image()
+            button.imagePosition = .imageOnly
+            button.imageScaling = .scaleNone
             button.action = #selector(handleClick(_:))
             button.target = self
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -23,25 +22,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover = NSPopover()
         popover.behavior = .transient
         popover.animates = true
+        popover.delegate = self
         popover.contentSize = NSSize(width: 460, height: 520)
 
-        model.start()
-        iconCancellable = model.objectWillChange.sink { [weak self] _ in
-            DispatchQueue.main.async { self?.updateIcon() }
+        model.onUpdate = { [weak self] in
+            self?.updateIcon()
+            (self?.popover.contentViewController as? PreferencesController)?.reload()
         }
-        updateIcon()
+        model.start()
 
         if ProcessInfo.processInfo.environment["DAYLIGHT_OPEN"] == "1" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 self?.showPopover()
-                if ProcessInfo.processInfo.environment["DAYLIGHT_SNAPSHOT"] == "1" {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                        guard let view = self?.popover.contentViewController?.view else { return }
-                        self?.writeSnapshot(of: view)
-                    }
-                }
             }
         }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        popover.contentViewController = nil
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -65,11 +63,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showPopover() {
         guard let button = statusItem.button else { return }
         if popover.contentViewController == nil {
-            let host = NSHostingController(rootView: PreferencesView(model: model, onDone: { [weak self] in
+            popover.contentViewController = PreferencesController(model: model) { [weak self] in
                 self?.popover.performClose(nil)
-            }))
-            host.sizingOptions = .preferredContentSize
-            popover.contentViewController = host
+            }
         }
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -101,27 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func resume() { model.resume() }
 
     private func updateIcon() {
-        let sunUp = !model.title.contains("down")
-        statusItem.button?.image = MenuIcon.image(kelvin: Double(model.appliedKelvin), sunUp: sunUp)
         statusItem.button?.toolTip = "Daylight — \(model.appliedKelvin)K"
-    }
-
-    private func writeSnapshot(of view: NSView) {
-        view.layoutSubtreeIfNeeded()
-        let size = view.fittingSize
-        let bounds = NSRect(origin: .zero, size: size == .zero ? view.bounds.size : size)
-        view.frame = bounds
-        guard let rep = view.bitmapImageRepForCachingDisplay(in: bounds) else { return }
-        view.cacheDisplay(in: bounds, to: rep)
-        if let data = rep.representation(using: .png, properties: [:]) {
-            try? data.write(to: URL(fileURLWithPath: "/tmp/daylight-ui.png"))
-        }
-        if let icon = statusItem.button?.image,
-           let tiff = icon.tiffRepresentation,
-           let iconRep = NSBitmapImageRep(data: tiff),
-           let iconPNG = iconRep.representation(using: .png, properties: [:]) {
-            try? iconPNG.write(to: URL(fileURLWithPath: "/tmp/daylight-icon.png"))
-        }
     }
 
     private func installQuitMenu() {
