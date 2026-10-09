@@ -19,6 +19,7 @@ final class AppModel: ObservableObject {
     @Published var notice: String = ""
     @Published var isSearching = false
 
+    @Published var phase: SkyPhase = .night
     @Published var title = "Set your location."
     @Published var detail = "Search for a city, or use the arrow for where you are."
     @Published var appliedKelvin = 6500
@@ -208,6 +209,7 @@ final class AppModel: ObservableObject {
             self.pausedUntil = nil
         }
         guard let latitude, let longitude else {
+            phase = .night
             title = "Set your location."
             detail = "Search for a city, or use the arrow for where you are."
             samples = []
@@ -223,7 +225,8 @@ final class AppModel: ObservableObject {
         )
         let kelvin = schedule.kelvin(at: now)
         appliedKelvin = Int(kelvin.rounded())
-        title = ClockCopy.title(now: now, latitude: latitude, longitude: longitude, timeZone: .current)
+        phase = ClockCopy.phase(now: now, latitude: latitude, longitude: longitude, timeZone: .current)
+        title = phase.title
         if isPaused, let pausedUntil {
             let formatter = DateFormatter()
             formatter.timeStyle = .short

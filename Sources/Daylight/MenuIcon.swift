@@ -1,36 +1,45 @@
 import AppKit
+import DaylightCore
 
 enum MenuIcon {
-    /// Outline of a left half-moon. Template black, so the menu bar tints it.
-    static func image() -> NSImage {
+    private static var cache: [SkyPhase: NSImage] = [:]
+
+    /// One template image per phase. SF Symbols are already in the process,
+    /// and the cache is four small bitmaps, so this does not move the panel's footprint.
+    static func image(for phase: SkyPhase) -> NSImage {
+        if let cached = cache[phase] { return cached }
         let side = NSStatusBar.system.thickness
-        let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            draw(in: context, rect: rect)
+        let canvas = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
+            draw(phase, in: rect)
             return true
         }
-        image.isTemplate = true
-        return image
+        canvas.isTemplate = true
+        canvas.accessibilityDescription = phase.title
+        cache[phase] = canvas
+        return canvas
     }
 
-    private static func draw(in context: CGContext, rect: CGRect) {
-        // The flat edge sits right of center so the half-disk's weight lands on the slot.
-        let radius = rect.height * 0.28
-        let center = CGPoint(x: rect.midX + radius * 0.42, y: rect.midY)
-        let path = CGMutablePath()
-        path.addArc(
-            center: center,
-            radius: radius,
-            startAngle: .pi / 2,
-            endAngle: .pi * 3 / 2,
-            clockwise: false
+    private static func draw(_ phase: SkyPhase, in rect: CGRect) {
+        let name: String
+        switch phase {
+        case .night: name = "moon"
+        case .rising: name = "sunrise"
+        case .day: name = "sun.max"
+        case .setting: name = "sunset"
+        }
+        let configuration = NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: phase.title)?
+            .withSymbolConfiguration(configuration) else { return }
+        let symbolSize = symbol.size
+        let origin = NSPoint(
+            x: rect.midX - symbolSize.width / 2,
+            y: rect.midY - symbolSize.height / 2
         )
-        path.closeSubpath()
-        context.setStrokeColor(NSColor.black.cgColor)
-        context.setLineWidth(max(1.35, rect.height * 0.068))
-        context.setLineJoin(.round)
-        context.setLineCap(.round)
-        context.addPath(path)
-        context.strokePath()
+        symbol.draw(
+            in: NSRect(origin: origin, size: symbolSize),
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1
+        )
     }
 }

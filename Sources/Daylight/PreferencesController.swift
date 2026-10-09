@@ -42,8 +42,8 @@ final class PreferencesController: NSViewController {
         detailLabel.font = .systemFont(ofSize: 15)
         detailLabel.textColor = steel
         detailLabel.alignment = .center
-        kelvinLabel.font = .systemFont(ofSize: 13)
-        kelvinLabel.textColor = .tertiaryLabelColor
+        kelvinLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        kelvinLabel.textColor = .secondaryLabelColor
         kelvinLabel.alignment = .right
         wakeLabel.font = .systemFont(ofSize: 22, weight: .medium)
         wakeLabel.textColor = steel
@@ -66,9 +66,10 @@ final class PreferencesController: NSViewController {
 
         bands.segmentCount = 3
         bands.trackingMode = .selectOne
+        bands.segmentDistribution = .fillEqually
+        bands.setContentHuggingPriority(.defaultLow, for: .horizontal)
         for (index, band) in AppModel.Band.allCases.enumerated() {
             bands.setLabel(band.label, forSegment: index)
-            bands.setWidth(78, forSegment: index)
         }
         bands.target = self
         bands.action = #selector(bandChanged)
@@ -109,12 +110,14 @@ final class PreferencesController: NSViewController {
         header.alignment = .centerY
 
         let sliderRow = NSStackView(views: [slider, kelvinLabel])
-        sliderRow.orientation = .vertical
-        sliderRow.alignment = .trailing
+        sliderRow.orientation = .horizontal
+        sliderRow.alignment = .centerY
+        sliderRow.spacing = 10
         slider.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        kelvinLabel.setContentHuggingPriority(.required, for: .vertical)
+        kelvinLabel.setContentHuggingPriority(.required, for: .horizontal)
+        kelvinLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        let wakeRow = NSStackView(views: [wakeLabel, later, earlier, label("is when I wake up.", size: 16, color: steel)])
+        let wakeRow = NSStackView(views: [earlier, wakeLabel, later, label("is when I wake up.", size: 16, color: steel)])
         wakeRow.orientation = .horizontal
         wakeRow.alignment = .centerY
         wakeRow.spacing = 6
@@ -139,8 +142,14 @@ final class PreferencesController: NSViewController {
         ])
         stack.orientation = .vertical
         stack.alignment = .centerX
-        stack.spacing = 12
+        stack.spacing = 10
         stack.edgeInsets = NSEdgeInsets(top: 18, left: 22, bottom: 16, right: 22)
+        stack.setCustomSpacing(6, after: header)
+        stack.setCustomSpacing(8, after: sliderRow)
+        stack.setCustomSpacing(18, after: bands)
+        stack.setCustomSpacing(12, after: detailLabel)
+        stack.setCustomSpacing(16, after: graph)
+        stack.setCustomSpacing(14, after: wakeRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
         for row in [header, sliderRow, locationRow, footer] {
             row.translatesAutoresizingMaskIntoConstraints = false
@@ -154,6 +163,7 @@ final class PreferencesController: NSViewController {
             stack.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             header.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -44),
             sliderRow.widthAnchor.constraint(equalTo: header.widthAnchor),
+            bands.widthAnchor.constraint(equalTo: header.widthAnchor),
             locationRow.widthAnchor.constraint(equalTo: header.widthAnchor),
             footer.widthAnchor.constraint(equalTo: header.widthAnchor),
             graph.widthAnchor.constraint(equalTo: header.widthAnchor),
@@ -184,7 +194,7 @@ final class PreferencesController: NSViewController {
         searchButton.title = model.isSearching ? "…" : "Search"
         searchButton.isEnabled = !model.isSearching
         loginCheckbox.state = model.launchAtLogin ? .on : .off
-        badge.kind = model.title.contains("setting") ? .setting : (model.title.contains("down") ? .night : .day)
+        badge.phase = model.phase
         graph.samples = model.samples
         graph.sunUp = model.sunUp
         graph.nowFraction = model.nowFraction
@@ -293,37 +303,53 @@ final class DayGraphView: NSView {
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 112) }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.white.withAlphaComponent(0.35).setFill()
-        bounds.fill()
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let card = NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8)
+        let ground = dark
+            ? NSColor.white.withAlphaComponent(0.06)
+            : NSColor.black.withAlphaComponent(0.05)
+        ground.setFill()
+        card.fill()
         guard samples.count > 2 else { return }
-        let plot = NSRect(x: 0, y: 8, width: bounds.width, height: bounds.height - 14)
 
-        func point(_ index: Int, altitude: Double, echo: Bool) -> NSPoint {
-            let t = Double(index) / Double(samples.count - 1)
-            let x = plot.minX + plot.width * t
-            let lifted = echo
-                ? 0.58 + sin((t + 0.08) * .pi * 2) * 0.12 + altitude * 0.22
-                : 0.42 + altitude * 0.48
-            let y = plot.maxY - plot.height * lifted
-            return NSPoint(x: x, y: y)
-        }
-
-        strokeCurve { index, altitude in point(index, altitude: altitude, echo: true) }
-        strokeCurve { index, altitude in point(index, altitude: altitude, echo: false) }
-
+        let plot = NSRect(x: 0, y: 8, width: bounds.width, height: bounds.height - 16)
         let fill = NSBezierPath()
+        let curve = NSBezierPath()
         fill.move(to: NSPoint(x: plot.minX, y: plot.maxY))
         for index in samples.indices {
             let t = Double(index) / Double(samples.count - 1)
-            let x = plot.minX + plot.width * t
-            let y = plot.minY + plot.height * (1 - height(for: samples[index]))
-            fill.line(to: NSPoint(x: x, y: y))
+            let point = NSPoint(
+                x: plot.minX + plot.width * t,
+                y: plot.minY + plot.height * (1 - height(for: samples[index]))
+            )
+            fill.line(to: point)
+            if index == 0 { curve.move(to: point) } else { curve.line(to: point) }
         }
         fill.line(to: NSPoint(x: plot.maxX, y: plot.maxY))
         fill.close()
-        NSColor(srgbRed: 0.89, green: 0.76, blue: 0.58, alpha: 0.85).setFill()
+
+        let sand = dark
+            ? NSColor(srgbRed: 0.55, green: 0.42, blue: 0.26, alpha: 0.92)
+            : NSColor(srgbRed: 0.89, green: 0.76, blue: 0.58, alpha: 0.95)
+        let stroke = NSColor.white.withAlphaComponent(dark ? 0.78 : 0.95)
+        let caption = dark
+            ? NSColor.white.withAlphaComponent(0.78)
+            : NSColor.black.withAlphaComponent(0.55)
+
+        NSGraphicsContext.saveGraphicsState()
+        card.addClip()
+        sand.setFill()
         fill.fill()
+        curve.lineWidth = 1.5
+        curve.lineJoinStyle = .round
+        stroke.setStroke()
+        curve.stroke()
 
         let nowIndex = min(samples.count - 1, Int((nowFraction * Double(samples.count - 1)).rounded()))
         let now = NSPoint(
@@ -331,14 +357,14 @@ final class DayGraphView: NSView {
             y: plot.minY + plot.height * (1 - height(for: samples[nowIndex]))
         )
         NSColor(srgbRed: 0.93, green: 0.58, blue: 0.28, alpha: 1).setFill()
-        NSBezierPath(ovalIn: NSRect(x: now.x - 7, y: now.y - 7, width: 14, height: 14)).fill()
+        NSBezierPath(ovalIn: NSRect(x: now.x - 6, y: now.y - 6, width: 12, height: 12)).fill()
 
-        let baseline = bounds.height - 1
+        let baseline = bounds.height - 5
         for span in sunUp {
             let bar = NSBezierPath()
             bar.move(to: NSPoint(x: bounds.width * span.lowerBound, y: baseline))
             bar.line(to: NSPoint(x: bounds.width * span.upperBound, y: baseline))
-            bar.lineWidth = 2
+            bar.lineWidth = 2.5
             NSColor(srgbRed: 0.36, green: 0.55, blue: 0.86, alpha: 1).setStroke()
             bar.stroke()
         }
@@ -355,79 +381,64 @@ final class DayGraphView: NSView {
             night.move(to: NSPoint(x: bounds.width * cursor, y: baseline))
             night.line(to: NSPoint(x: bounds.width, y: baseline))
         }
-        night.lineWidth = 1.5
+        night.lineWidth = 2.5
         NSColor(srgbRed: 0.86, green: 0.35, blue: 0.32, alpha: 1).setStroke()
         night.stroke()
 
         if let first = sunUp.first, !daylightLabel.isEmpty {
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 11),
-                .foregroundColor: NSColor.black.withAlphaComponent(0.35),
+                .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+                .foregroundColor: caption,
             ]
             (daylightLabel as NSString).draw(
-                at: NSPoint(x: bounds.width * first.lowerBound + 8, y: plot.maxY - 22),
+                at: NSPoint(x: bounds.width * first.lowerBound + 8, y: plot.maxY - 24),
                 withAttributes: attributes
             )
         }
-    }
-
-    private func strokeCurve(_ point: (Int, Double) -> NSPoint) {
-        let path = NSBezierPath()
-        for index in samples.indices {
-            let spot = point(index, sunAltitude(Double(index) / Double(samples.count - 1)))
-            if index == 0 { path.move(to: spot) } else { path.line(to: spot) }
-        }
-        path.lineWidth = 1.5
-        NSColor.white.withAlphaComponent(0.9).setStroke()
-        path.stroke()
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     private func height(for kelvin: Double) -> Double {
         let scaled = (min(7000, max(1000, kelvin)) - 1000) / 6000
-        return 0.16 + scaled * 0.42
-    }
-
-    private func sunAltitude(_ fraction: Double) -> Double {
-        var best = 0.0
-        for span in sunUp where fraction >= span.lowerBound && fraction <= span.upperBound {
-            let width = span.upperBound - span.lowerBound
-            guard width > 0 else { continue }
-            best = max(best, sin(((fraction - span.lowerBound) / width) * .pi))
-        }
-        return best
+        return 0.18 + scaled * 0.46
     }
 }
 
 final class SkyBadgeView: NSView {
-    enum Kind { case day, setting, night }
-    var kind: Kind = .day { didSet { needsDisplay = true } }
+    var phase: SkyPhase = .night { didSet { needsDisplay = true } }
 
     override var intrinsicContentSize: NSSize { NSSize(width: 36, height: 36) }
 
     override func draw(_ dirtyRect: NSRect) {
         let sky: NSColor
-        switch kind {
+        let symbol: String
+        let glyph: NSColor
+        switch phase {
         case .day:
-            sky = NSColor(srgbRed: 0.62, green: 0.78, blue: 0.90, alpha: 1)
+            sky = NSColor(srgbRed: 0.55, green: 0.74, blue: 0.90, alpha: 1)
+            symbol = "sun.max.fill"
+            glyph = NSColor(srgbRed: 0.96, green: 0.72, blue: 0.22, alpha: 1)
+        case .rising:
+            sky = NSColor(srgbRed: 0.96, green: 0.78, blue: 0.52, alpha: 1)
+            symbol = "sunrise.fill"
+            glyph = NSColor(srgbRed: 0.55, green: 0.28, blue: 0.08, alpha: 1)
         case .setting:
-            sky = NSColor(srgbRed: 0.95, green: 0.72, blue: 0.48, alpha: 1)
+            sky = NSColor(srgbRed: 0.90, green: 0.50, blue: 0.32, alpha: 1)
+            symbol = "sunset.fill"
+            glyph = NSColor(srgbRed: 0.42, green: 0.16, blue: 0.08, alpha: 1)
         case .night:
-            sky = NSColor(srgbRed: 0.25, green: 0.34, blue: 0.52, alpha: 1)
+            sky = NSColor(srgbRed: 0.22, green: 0.32, blue: 0.52, alpha: 1)
+            symbol = "moon.fill"
+            glyph = .white
         }
         sky.setFill()
         NSBezierPath(ovalIn: bounds).fill()
-        if kind == .night {
-            NSColor.white.setFill()
-            NSBezierPath(ovalIn: NSRect(x: 9, y: 9, width: 16, height: 16)).fill()
-            sky.setFill()
-            NSBezierPath(ovalIn: NSRect(x: 14, y: 12, width: 13, height: 13)).fill()
-        } else {
-            NSColor(srgbRed: 0.98, green: 0.72, blue: 0.28, alpha: 1).setFill()
-            NSBezierPath(ovalIn: NSRect(x: 16, y: kind == .setting ? 12 : 16, width: 16, height: 16)).fill()
-            NSColor.white.setFill()
-            NSBezierPath(ovalIn: NSRect(x: 4, y: 8, width: 14, height: 12)).fill()
-            NSBezierPath(ovalIn: NSRect(x: 12, y: 10, width: 12, height: 11)).fill()
-            NSBezierPath(ovalIn: NSRect(x: 18, y: 7, width: 14, height: 12)).fill()
-        }
+
+        let size = NSImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+        let tint = NSImage.SymbolConfiguration(paletteColors: [glyph])
+        guard let image = NSImage(systemSymbolName: symbol, accessibilityDescription: phase.title)?
+            .withSymbolConfiguration(size.applying(tint)) else { return }
+        let side: CGFloat = 18
+        image.draw(in: NSRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side))
     }
 }

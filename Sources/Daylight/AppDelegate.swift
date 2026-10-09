@@ -1,4 +1,5 @@
 import AppKit
+import DaylightCore
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let model = AppModel()
@@ -11,7 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            button.image = MenuIcon.image()
+            button.image = MenuIcon.image(for: .night)
             button.imagePosition = .imageOnly
             button.imageScaling = .scaleNone
             button.action = #selector(handleClick(_:))
@@ -97,7 +98,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     @objc private func resume() { model.resume() }
 
     private func updateIcon() {
-        statusItem.button?.toolTip = "Daylight — \(model.appliedKelvin)K"
+        let phase = model.latitude == nil ? SkyPhase.night : model.phase
+        if statusItem.button?.image?.accessibilityDescription != phase.title {
+            statusItem.button?.image = MenuIcon.image(for: phase)
+        }
+        if model.isPaused {
+            statusItem.button?.toolTip = "Daylight — Paused"
+        } else if model.latitude == nil {
+            statusItem.button?.toolTip = "Daylight"
+        } else {
+            statusItem.button?.toolTip = "Daylight — \(model.appliedKelvin)K"
+        }
     }
 
     private func installQuitMenu() {

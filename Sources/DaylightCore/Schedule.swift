@@ -192,17 +192,73 @@ public struct Schedule: Sendable {
     }
 }
 
-public enum ClockCopy {
-    public static func title(now: Date, latitude: Double, longitude: Double, timeZone: TimeZone) -> String {
-        let moment = Solar.moment(latitude: latitude, longitude: longitude, on: now, timeZone: timeZone)
-        if moment.alwaysUp { return "The sun is up." }
-        if moment.alwaysDown { return "The sun is down." }
-        if let sunset = moment.sunset, now >= sunset { return "The sun is down." }
-        if let sunrise = moment.sunrise, now < sunrise { return "The sun is down." }
-        if let sunset = moment.sunset, sunset.timeIntervalSince(now) < 60 * 60 {
-            return "The sun is setting."
+public enum SkyPhase: Sendable {
+    case night, rising, day, setting
+
+    public var title: String {
+        switch self {
+        case .night: return "The sun is down."
+        case .rising: return "The sun is rising."
+        case .day: return "The sun is up."
+        case .setting: return "The sun is setting."
         }
-        return "The sun is up."
+    }
+}
+
+public enum ClockCopy {
+    /// Night is a crescent, day is the sun, and the hour around each horizon
+    /// crossing gets its own mark. Setting matches the last hour before sunset.
+    /// Rising runs from 45 minutes before sunrise until 30 minutes after.
+    public static func phase(now: Date, latitude: Double, longitude: Double, timeZone: TimeZone) -> SkyPhase {
+        let today = Solar.moment(latitude: latitude, longitude: longitude, on: now, timeZone: timeZone)
+        if today.alwaysUp { return .day }
+        if today.alwaysDown { return .night }
+
+        let tomorrow = Solar.moment(
+            latitude: latitude,
+            longitude: longitude,
+            on: now.addingTimeInterval(86_400),
+            timeZone: timeZone
+        )
+        let yesterday = Solar.moment(
+            latitude: latitude,
+            longitude: longitude,
+            on: now.addingTimeInterval(-86_400),
+            timeZone: timeZone
+        )
+
+        if isSetting(now, today.sunset) || isSetting(now, tomorrow.sunset) {
+            return .setting
+        }
+        if isRising(now, yesterday.sunrise) || isRising(now, today.sunrise) || isRising(now, tomorrow.sunrise) {
+            return .rising
+        }
+        if isUp(now, today) { return .day }
+        return .night
+    }
+
+    public static func title(now: Date, latitude: Double, longitude: Double, timeZone: TimeZone) -> String {
+        phase(now: now, latitude: latitude, longitude: longitude, timeZone: timeZone).title
+    }
+
+    private static func isSetting(_ now: Date, _ sunset: Date?) -> Bool {
+        guard let sunset else { return false }
+        return now < sunset && sunset.timeIntervalSince(now) < 60 * 60
+    }
+
+    private static func isRising(_ now: Date, _ sunrise: Date?) -> Bool {
+        guard let sunrise else { return false }
+        let start = sunrise.addingTimeInterval(-45 * 60)
+        let end = sunrise.addingTimeInterval(30 * 60)
+        return now >= start && now < end
+    }
+
+    private static func isUp(_ now: Date, _ moment: SolarMoment) -> Bool {
+        guard let sunrise = moment.sunrise, let sunset = moment.sunset else { return false }
+        if sunrise <= sunset {
+            return now >= sunrise && now < sunset
+        }
+        return now >= sunrise || now < sunset
     }
 
     public static func detail(

@@ -64,6 +64,47 @@ expect(samples[70] < 2500, "late sample \(samples[70])")
 expect(samples[96] > samples[90], "morning rise")
 expect(!cycle.sunUp.isEmpty, "sun bar")
 
+let sunriseDate = moment.sunrise!
+let sunsetDate = moment.sunset!
+func sky(_ when: Date) -> SkyPhase {
+    ClockCopy.phase(now: when, latitude: 43.65, longitude: -79.38, timeZone: toronto)
+}
+expect(sky(sunriseDate.addingTimeInterval(-50 * 60)) == .night, "before rising")
+expect(sky(sunriseDate.addingTimeInterval(-40 * 60)) == .rising, "pre-dawn")
+expect(sky(sunriseDate.addingTimeInterval(10 * 60)) == .rising, "just risen")
+expect(sky(sunriseDate.addingTimeInterval(40 * 60)) == .day, "morning")
+expect(sky(sunsetDate.addingTimeInterval(-70 * 60)) == .day, "late afternoon")
+expect(sky(sunsetDate.addingTimeInterval(-30 * 60)) == .setting, "setting")
+expect(sky(sunsetDate.addingTimeInterval(20 * 60)) == .night, "after sunset")
+expect(
+    ClockCopy.title(now: sunriseDate, latitude: 43.65, longitude: -79.38, timeZone: toronto) == "The sun is rising.",
+    "rising title"
+)
+expect(
+    ClockCopy.title(now: sunsetDate.addingTimeInterval(-30 * 60), latitude: 43.65, longitude: -79.38, timeZone: toronto) == "The sun is setting.",
+    "setting title"
+)
+
+let utc = TimeZone(identifier: "UTC")!
+let june = calendar.date(from: DateComponents(year: 2026, month: 6, day: 21, hour: 12))!
+let december = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 12))!
+expect(
+    Solar.moment(latitude: 78.22, longitude: 15.65, on: june, timeZone: utc).alwaysUp,
+    "polar day"
+)
+expect(
+    ClockCopy.phase(now: june, latitude: 78.22, longitude: 15.65, timeZone: utc) == .day,
+    "polar day phase"
+)
+expect(
+    Solar.moment(latitude: 78.22, longitude: 15.65, on: december, timeZone: utc).alwaysDown,
+    "polar night"
+)
+expect(
+    ClockCopy.phase(now: december, latitude: 78.22, longitude: 15.65, timeZone: utc) == .night,
+    "polar night phase"
+)
+
 if failures.isEmpty {
     print("ok sunrise \(rise.hour!):\(String(format: "%02d", rise.minute!)) sunset \(set.hour!):\(String(format: "%02d", set.minute!))")
     exit(0)
