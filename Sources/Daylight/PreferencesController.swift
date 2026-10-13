@@ -9,6 +9,7 @@ final class PreferencesController: NSViewController {
     private let detailLabel = NSTextField(labelWithString: "")
     private let kelvinLabel = NSTextField(labelWithString: "")
     private let wakeLabel = NSTextField(labelWithString: "")
+    private let warmLabel = NSTextField(labelWithString: "")
     private let coordinateLabel = NSTextField(labelWithString: "")
     private let noticeLabel = NSTextField(labelWithString: "")
     private let presetPopup = NSPopUpButton()
@@ -17,6 +18,9 @@ final class PreferencesController: NSViewController {
     private let locationField = NSTextField()
     private let loginCheckbox = NSButton(checkboxWithTitle: "Start Daylight at login", target: nil, action: nil)
     private let searchButton = NSButton()
+    private let skipPopup = NSPopUpButton()
+    private let skipRemove = NSButton()
+    private var shownSkipIDs: [String] = []
     private let badge = SkyBadgeView()
     private let graph = DayGraphView()
     private var reloading = false
@@ -47,6 +51,8 @@ final class PreferencesController: NSViewController {
         kelvinLabel.alignment = .right
         wakeLabel.font = .systemFont(ofSize: 22, weight: .medium)
         wakeLabel.textColor = steel
+        warmLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .medium)
+        warmLabel.textColor = steel
         coordinateLabel.font = .systemFont(ofSize: 12)
         coordinateLabel.textColor = .tertiaryLabelColor
         coordinateLabel.alignment = .center
@@ -97,6 +103,8 @@ final class PreferencesController: NSViewController {
 
         let earlier = symbolButton("chevron.down", "Earlier", #selector(wakeEarlier))
         let later = symbolButton("chevron.up", "Later", #selector(wakeLater))
+        let warmEarlier = symbolButton("chevron.down", "Earlier evening", #selector(warmEarlier))
+        let warmLater = symbolButton("chevron.up", "Later evening", #selector(warmLater))
 
         loginCheckbox.target = self
         loginCheckbox.action = #selector(loginToggled)
@@ -122,6 +130,36 @@ final class PreferencesController: NSViewController {
         wakeRow.alignment = .centerY
         wakeRow.spacing = 6
 
+        let warmRow = NSStackView(views: [
+            warmEarlier,
+            warmLabel,
+            warmLater,
+            label("is the earliest the evening starts.", size: 13, color: steel),
+        ])
+        warmRow.orientation = .horizontal
+        warmRow.alignment = .centerY
+        warmRow.spacing = 6
+
+        skipPopup.target = self
+        skipPopup.action = #selector(skipSelectionChanged)
+        skipPopup.controlSize = .small
+        skipPopup.font = .systemFont(ofSize: 12)
+        let skipAdd = symbolButton("plus", "Add the app in front", #selector(addSkippedApp))
+        skipRemove.image = NSImage(systemSymbolName: "minus", accessibilityDescription: "Remove the selected app")
+        skipRemove.bezelStyle = .rounded
+        skipRemove.controlSize = .small
+        skipRemove.target = self
+        skipRemove.action = #selector(removeSkippedApp)
+        let skipRow = NSStackView(views: [
+            label("Skip", size: 13, weight: .semibold, color: ink),
+            skipPopup,
+            skipAdd,
+            skipRemove,
+        ])
+        skipRow.orientation = .horizontal
+        skipRow.alignment = .centerY
+        skipPopup.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
         let locationRow = NSStackView(views: [
             label("Location:", size: 16, weight: .semibold, color: ink),
             locate,
@@ -137,8 +175,8 @@ final class PreferencesController: NSViewController {
         footer.alignment = .centerY
 
         let stack = NSStackView(views: [
-            header, sliderRow, bands, detailLabel, graph, wakeRow,
-            hairline(), locationRow, coordinateLabel, noticeLabel, hairline(), footer,
+            header, sliderRow, bands, detailLabel, graph, wakeRow, warmRow,
+            hairline(), locationRow, skipRow, coordinateLabel, noticeLabel, hairline(), footer,
         ])
         stack.orientation = .vertical
         stack.alignment = .centerX
@@ -149,9 +187,10 @@ final class PreferencesController: NSViewController {
         stack.setCustomSpacing(18, after: bands)
         stack.setCustomSpacing(12, after: detailLabel)
         stack.setCustomSpacing(16, after: graph)
-        stack.setCustomSpacing(14, after: wakeRow)
+        stack.setCustomSpacing(8, after: wakeRow)
+        stack.setCustomSpacing(14, after: warmRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        for row in [header, sliderRow, locationRow, footer] {
+        for row in [header, sliderRow, locationRow, skipRow, footer] {
             row.translatesAutoresizingMaskIntoConstraints = false
         }
         root.addSubview(stack)
@@ -165,6 +204,7 @@ final class PreferencesController: NSViewController {
             sliderRow.widthAnchor.constraint(equalTo: header.widthAnchor),
             bands.widthAnchor.constraint(equalTo: header.widthAnchor),
             locationRow.widthAnchor.constraint(equalTo: header.widthAnchor),
+            skipRow.widthAnchor.constraint(equalTo: header.widthAnchor),
             footer.widthAnchor.constraint(equalTo: header.widthAnchor),
             graph.widthAnchor.constraint(equalTo: header.widthAnchor),
             detailLabel.widthAnchor.constraint(equalTo: header.widthAnchor),
@@ -186,6 +226,8 @@ final class PreferencesController: NSViewController {
         detailLabel.stringValue = model.detail
         kelvinLabel.stringValue = "\(Int(model.sliderKelvin))K"
         wakeLabel.stringValue = model.wakeLabel
+        warmLabel.stringValue = model.warmLabel
+        reloadSkipPopup()
         slider.doubleValue = model.sliderKelvin
         bands.selectedSegment = AppModel.Band.allCases.firstIndex(of: model.band) ?? 0
         if locationField.currentEditor() == nil {
@@ -243,6 +285,39 @@ final class PreferencesController: NSViewController {
 
     @objc private func wakeLater() { model.shiftWake(by: 15) }
     @objc private func wakeEarlier() { model.shiftWake(by: -15) }
+    @objc private func warmLater() { model.shiftWarmNotBefore(by: 15) }
+    @objc private func warmEarlier() { model.shiftWarmNotBefore(by: -15) }
+
+    @objc private func addSkippedApp() { model.addFrontmostApp() }
+
+    @objc private func removeSkippedApp() {
+        guard let id = skipPopup.selectedItem?.representedObject as? String else { return }
+        model.removeSkipped(id)
+    }
+
+    @objc private func skipSelectionChanged() {}
+
+    private func reloadSkipPopup() {
+        if shownSkipIDs == model.skippedBundleIDs, skipPopup.numberOfItems > 0 {
+            skipRemove.isEnabled = !model.skippedBundleIDs.isEmpty
+            return
+        }
+        shownSkipIDs = model.skippedBundleIDs
+        let selected = skipPopup.selectedItem?.representedObject as? String
+        skipPopup.removeAllItems()
+        if model.skippedBundleIDs.isEmpty {
+            skipPopup.addItem(withTitle: "No apps")
+        } else {
+            for id in model.skippedBundleIDs {
+                skipPopup.addItem(withTitle: model.appName(for: id))
+                skipPopup.lastItem?.representedObject = id
+            }
+        }
+        if let selected, skipPopup.itemArray.contains(where: { $0.representedObject as? String == selected }) {
+            skipPopup.selectItem(at: skipPopup.itemArray.firstIndex { $0.representedObject as? String == selected } ?? 0)
+        }
+        skipRemove.isEnabled = !model.skippedBundleIDs.isEmpty
+    }
 
     @objc private func search() {
         model.locationQuery = locationField.stringValue

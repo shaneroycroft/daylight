@@ -105,6 +105,61 @@ expect(
     "polar night phase"
 )
 
+expect(!schedule.isRamping(at: date(14, 0)), "afternoon hold")
+expect(schedule.isRamping(at: sunset), "sunset ramp")
+expect(schedule.isRamping(at: date(7, 30)), "morning ramp")
+if let change = schedule.upcomingChange(after: date(14, 0)) {
+    expect(change.label == "sunset", "afternoon change \(change.label)")
+    expect(change.date > date(14, 0), "change is ahead")
+} else {
+    failures.append("missing afternoon change")
+}
+if let late = schedule.upcomingChange(after: date(23, 30)) {
+    expect(late.label == "daytime", "night change \(late.label)")
+} else {
+    failures.append("missing night change")
+}
+let event = schedule.nextEvent(after: date(14, 0))
+expect(event > date(14, 0) && event.timeIntervalSince(date(14, 0)) < 6 * 3600, "next event \(event)")
+near(schedule.nextWake(after: date(14, 0)).timeIntervalSince(date(14, 0)) / 3600, 18, 0.1, "next wake")
+near(schedule.nextWake(after: date(7, 0)).timeIntervalSince(date(7, 0)) / 3600, 1, 0.1, "wake this morning")
+if let nextRise = schedule.nextSunrise(after: date(14, 0)) {
+    let hours = nextRise.timeIntervalSince(date(14, 0)) / 3600
+    expect(hours > 12 && hours < 22, "next sunrise \(hours)")
+} else {
+    failures.append("missing next sunrise")
+}
+
+let winterDay = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 12))!
+let winterSun = Solar.moment(latitude: 43.65, longitude: -79.38, on: winterDay, timeZone: toronto)
+let floor = calendar.date(from: DateComponents(year: 2026, month: 12, day: 21, hour: 17))!
+if let winterSunset = winterSun.sunset {
+    expect(winterSunset < floor, "December sunset is before 17:00")
+    let duringNaturalRamp = winterSunset.addingTimeInterval(-20 * 60)
+    let held = Schedule(
+        points: .recommended,
+        wakeMinutes: 8 * 60,
+        latitude: 43.65,
+        longitude: -79.38,
+        timeZone: toronto,
+        warmNotBeforeMinutes: 17 * 60
+    )
+    let open = Schedule(
+        points: .recommended,
+        wakeMinutes: 8 * 60,
+        latitude: 43.65,
+        longitude: -79.38,
+        timeZone: toronto,
+        warmNotBeforeMinutes: 0
+    )
+    near(held.kelvin(at: duringNaturalRamp), 6500, 1, "winter floor")
+    expect(open.kelvin(at: duringNaturalRamp) < 6400, "winter ramp without floor \(open.kelvin(at: duringNaturalRamp))")
+    expect(!held.isRamping(at: duringNaturalRamp), "floor is a hold")
+    expect(held.isRamping(at: floor.addingTimeInterval(10 * 60)), "ramp starts at the floor")
+} else {
+    failures.append("missing winter sunset")
+}
+
 if failures.isEmpty {
     print("ok sunrise \(rise.hour!):\(String(format: "%02d", rise.minute!)) sunset \(set.hour!):\(String(format: "%02d", set.minute!))")
     exit(0)

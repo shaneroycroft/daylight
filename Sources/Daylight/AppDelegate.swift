@@ -5,6 +5,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let model = AppModel()
     private var statusItem: NSStatusItem!
     private var popover: NSPopover!
+    private var wheel: CGFloat = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -17,7 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.imageScaling = .scaleNone
             button.action = #selector(handleClick(_:))
             button.target = self
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp, .scrollWheel])
         }
 
         popover = NSPopover()
@@ -41,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         popover.contentViewController = nil
+        model.setPanelOpen(false)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -52,6 +54,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             showPopover()
             return
         }
+        if event.type == .scrollWheel {
+            nudge(with: event)
+            return
+        }
         if event.type == .rightMouseUp {
             showMenu()
         } else if popover.isShown {
@@ -61,6 +67,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
     }
 
+    private func nudge(with event: NSEvent) {
+        guard event.momentumPhase.isEmpty else { return }
+        wheel += event.scrollingDeltaY
+        guard abs(wheel) >= 1 else { return }
+        let steps = wheel > 0 ? 1 : -1
+        wheel = 0
+        model.nudge(steps: steps)
+    }
+
     private func showPopover() {
         guard let button = statusItem.button else { return }
         if popover.contentViewController == nil {
@@ -68,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 self?.popover.performClose(nil)
             }
         }
+        model.setPanelOpen(true)
         NSApp.activate(ignoringOtherApps: true)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         popover.contentViewController?.view.window?.makeFirstResponder(nil)
@@ -76,10 +92,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func showMenu() {
         let menu = NSMenu()
+        let status = menu.addItem(withTitle: model.menuTitle(), action: nil, keyEquivalent: "")
+        status.isEnabled = false
+        menu.addItem(.separator())
         if model.isPaused {
             menu.addItem(withTitle: "Resume", action: #selector(resume), keyEquivalent: "")
         } else {
             menu.addItem(withTitle: "Pause for an hour", action: #selector(pause), keyEquivalent: "")
+            let sunrise = menu.addItem(withTitle: "Pause until sunrise", action: #selector(pauseUntilSunrise), keyEquivalent: "")
+            sunrise.isEnabled = model.sunrisePauseAvailable
+            menu.addItem(withTitle: "Pause until wake", action: #selector(pauseUntilWake), keyEquivalent: "")
         }
         menu.addItem(.separator())
         let quit = menu.addItem(
@@ -95,6 +117,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func pause() { model.pauseForAnHour() }
+    @objc private func pauseUntilSunrise() { model.pauseUntilSunrise() }
+    @objc private func pauseUntilWake() { model.pauseUntilWake() }
     @objc private func resume() { model.resume() }
 
     private func updateIcon() {
@@ -104,8 +128,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         if model.isPaused {
             statusItem.button?.toolTip = "Daylight — Paused"
+        } else if model.hold != .none {
+            statusItem.button?.toolTip = "Daylight — \(model.menuTitle())"
         } else if model.latitude == nil {
             statusItem.button?.toolTip = "Daylight"
+        } else if model.nudgeOffset != 0 {
+            statusItem.button?.toolTip = "Daylight — \(model.appliedKelvin)K, nudged"
         } else {
             statusItem.button?.toolTip = "Daylight — \(model.appliedKelvin)K"
         }

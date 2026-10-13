@@ -29,8 +29,8 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSLocationUsageDescription</key>
-	<string>Daylight uses your location once to follow local sunrise and sunset.</string>
+	<string>Daylight uses your location to follow sunrise and sunset. A city you search is saved. Current location is checked again after the Mac wakes.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Daylight uses your location once to follow local sunrise and sunset.</string>
+	<string>Daylight uses your location to follow sunrise and sunset. A city you search is saved. Current location is checked again after the Mac wakes.</string>
 </dict>
 </plist>

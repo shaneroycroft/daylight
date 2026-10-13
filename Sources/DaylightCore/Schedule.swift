@@ -36,6 +36,11 @@ public struct ColorPoints: Equatable, Sendable {
     }
 }
 
+public struct UpcomingChange: Equatable, Sendable {
+    public var date: Date
+    public var label: String
+}
+
 public struct DayCycle: Equatable, Sendable {
     public var start: Date
     public var end: Date
@@ -55,19 +60,24 @@ public struct Schedule: Sendable {
     public var latitude: Double
     public var longitude: Double
     public var timeZone: TimeZone
+    /// Evening color waits until this clock time when the sun sets earlier.
+    /// A late sunset still follows the sun. Midnight leaves the curve solar.
+    public var warmNotBeforeMinutes: Int
 
     public init(
         points: ColorPoints,
         wakeMinutes: Int,
         latitude: Double,
         longitude: Double,
-        timeZone: TimeZone = .current
+        timeZone: TimeZone = .current,
+        warmNotBeforeMinutes: Int = 17 * 60
     ) {
         self.points = points
         self.wakeMinutes = min(23 * 60 + 59, max(0, wakeMinutes))
         self.latitude = latitude
         self.longitude = longitude
         self.timeZone = timeZone
+        self.warmNotBeforeMinutes = min(23 * 60 + 59, max(0, warmNotBeforeMinutes))
     }
 
     /// Color temperature at `date`. Daytime holds after wake, eases to the sunset
@@ -79,13 +89,14 @@ public struct Schedule: Sendable {
         if today.alwaysDown { return points.bedtime }
 
         let wakeToday = wake(on: date)
+        let sunset = colorSunset(on: date)
 
-        if let sunset = today.sunset, date >= sunset {
+        if let sunset, date >= sunset {
             return night(date, sunset: sunset, nextWake: wakeToday.addingTimeInterval(86_400))
         }
         if let sunrise = today.sunrise, date < sunrise {
-            let yesterday = moment(on: date.addingTimeInterval(-86_400))
-            if let sunset = yesterday.sunset {
+            let yesterday = date.addingTimeInterval(-86_400)
+            if let sunset = colorSunset(on: yesterday) {
                 return night(date, sunset: sunset, nextWake: wakeToday)
             }
             return points.bedtime
@@ -93,13 +104,86 @@ public struct Schedule: Sendable {
         if date < wakeToday {
             return morning(date, wake: wakeToday)
         }
-        if let sunset = today.sunset {
+        if let sunset {
             let rampStart = sunset.addingTimeInterval(-30 * 60)
             if date < rampStart { return points.daytime }
             let t = date.timeIntervalSince(rampStart) / (60 * 60)
             return lerp(points.daytime, points.sunset, t)
         }
         return points.daytime
+    }
+
+    /// True while the color is moving between daytime, sunset, and bedtime.
+    public func isRamping(at date: Date) -> Bool {
+        let today = moment(on: date)
+        if today.alwaysUp || today.alwaysDown { return false }
+        if inEveningRamp(date, sunset: colorSunset(on: date)) { return true }
+        if inEveningRamp(date, sunset: colorSunset(on: date.addingTimeInterval(-86_400))) { return true }
+        let wakeToday = wake(on: date)
+        return date >= wakeToday.addingTimeInterval(-60 * 60) && date < wakeToday
+    }
+
+    /// Next sunrise strictly after `date`. Polar night has none.
+    public func nextSunrise(after date: Date) -> Date? {
+        for offset in 0...2 {
+            let day = date.addingTimeInterval(Double(offset) * 86_400)
+            if let sunrise = moment(on: day).sunrise, sunrise > date { return sunrise }
+        }
+        return nil
+    }
+
+    /// Next wake strictly after `date`.
+    public func nextWake(after date: Date) -> Date {
+        let today = wake(on: date)
+        if today > date { return today }
+        return today.addingTimeInterval(86_400)
+    }
+
+    /// Soonest color milestone after `date`: sunset color, bedtime color, or daytime at wake.
+    public func upcomingChange(after date: Date) -> UpcomingChange? {
+        var best: UpcomingChange?
+        for offset in -1...1 {
+            let day = date.addingTimeInterval(Double(offset) * 86_400)
+            let solar = moment(on: day)
+            if solar.alwaysUp || solar.alwaysDown { continue }
+            if let sunset = colorSunset(on: day) {
+                consider(sunset.addingTimeInterval(30 * 60), "sunset", after: date, best: &best)
+                consider(sunset.addingTimeInterval(120 * 60), "bedtime", after: date, best: &best)
+            }
+            consider(wake(on: day), "daytime", after: date, best: &best)
+        }
+        return best
+    }
+
+    /// Soonest icon or color boundary after `date`, so a sleeping timer still wakes for the phase mark.
+    public func nextEvent(after date: Date) -> Date {
+        var best: Date?
+        func consider(_ candidate: Date?) {
+            guard let candidate, candidate > date else { return }
+            if best == nil || candidate < best! { best = candidate }
+        }
+        for offset in -1...1 {
+            let day = date.addingTimeInterval(Double(offset) * 86_400)
+            let solar = moment(on: day)
+            consider(solar.sunrise)
+            consider(solar.sunset)
+            if let sunrise = solar.sunrise {
+                consider(sunrise.addingTimeInterval(-45 * 60))
+                consider(sunrise.addingTimeInterval(30 * 60))
+            }
+            if let sunset = solar.sunset {
+                consider(sunset.addingTimeInterval(-60 * 60))
+            }
+            if let color = colorSunset(on: day) {
+                consider(color.addingTimeInterval(-30 * 60))
+                consider(color.addingTimeInterval(30 * 60))
+                consider(color.addingTimeInterval(120 * 60))
+            }
+            let wake = wake(on: day)
+            consider(wake)
+            consider(wake.addingTimeInterval(-60 * 60))
+        }
+        return best ?? date.addingTimeInterval(15 * 60)
     }
 
     public func cycle(containing date: Date) -> DayCycle {
@@ -133,6 +217,39 @@ public struct Schedule: Sendable {
             let t = Double(index) / Double(count - 1)
             return kelvin(at: cycle.start.addingTimeInterval(span * t))
         }
+    }
+
+    /// Sunset used by the color curve. The icon still uses the real sunset.
+    /// The ramp starts 30 minutes before this instant, so the floor is that start.
+    private func colorSunset(on date: Date) -> Date? {
+        guard let sunset = moment(on: date).sunset else { return nil }
+        let earliestStart = clock(on: sunset, minutes: warmNotBeforeMinutes)
+        let earliestSunset = earliestStart.addingTimeInterval(30 * 60)
+        return sunset >= earliestSunset ? sunset : earliestSunset
+    }
+
+    private func inEveningRamp(_ date: Date, sunset: Date?) -> Bool {
+        guard let sunset else { return false }
+        let start = sunset.addingTimeInterval(-30 * 60)
+        let end = sunset.addingTimeInterval(120 * 60)
+        return date >= start && date < end
+    }
+
+    private func consider(_ when: Date, _ label: String, after date: Date, best: inout UpcomingChange?) {
+        guard when > date else { return }
+        if best == nil || when < best!.date {
+            best = UpcomingChange(date: when, label: label)
+        }
+    }
+
+    private func clock(on date: Date, minutes: Int) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        var parts = calendar.dateComponents([.year, .month, .day], from: date)
+        parts.hour = minutes / 60
+        parts.minute = minutes % 60
+        parts.second = 0
+        return calendar.date(from: parts) ?? date
     }
 
     private func night(_ date: Date, sunset: Date, nextWake: Date) -> Double {

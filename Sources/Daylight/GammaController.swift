@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import DaylightCore
 import Foundation
 
@@ -11,13 +12,23 @@ final class GammaController {
         var blue: [CGGammaValue]
     }
 
-    private var originals: [CGDirectDisplayID: SavedTable] = [:]
+    /// First table captured for a display UUID. Screen changes compose against
+    /// this instead of reading back a table Daylight already wrote. A profile
+    /// change made while Daylight is running is picked up on the next launch.
+    private var originals: [String: SavedTable] = [:]
+    private var appliedGains: RGBGains?
+    private var appliedIDs: [CGDirectDisplayID] = []
     private(set) var lastError: String?
+
+    var isShifting: Bool { appliedGains != nil }
 
     func apply(kelvin: Double) {
         let gains = WhitePoint.gains(kelvin: kelvin)
+        let ids = Self.onlineDisplays()
+        if lastError == nil, gains == appliedGains, ids == appliedIDs { return }
+
         var failed = false
-        for id in Self.onlineDisplays() {
+        for id in ids {
             let original = originalTable(for: id)
             var red = [CGGammaValue](repeating: 0, count: original.red.count)
             var green = [CGGammaValue](repeating: 0, count: original.green.count)
@@ -27,45 +38,31 @@ final class GammaController {
                 green[index] = compose(original.green[index], gain: gains.green)
                 blue[index] = compose(original.blue[index], gain: gains.blue)
             }
-            let error = red.withUnsafeBufferPointer { redPointer in
-                green.withUnsafeBufferPointer { greenPointer in
-                    blue.withUnsafeBufferPointer { bluePointer in
-                        CGSetDisplayTransferByTable(
-                            id,
-                            UInt32(red.count),
-                            redPointer.baseAddress,
-                            greenPointer.baseAddress,
-                            bluePointer.baseAddress
-                        )
-                    }
-                }
-            }
-            if error != .success { failed = true }
+            if !write(red: red, green: green, blue: blue, to: id) { failed = true }
         }
-        lastError = failed ? "This display ignored the color change." : nil
+        if failed {
+            lastError = "This display ignored the color change."
+            appliedGains = nil
+            appliedIDs = []
+        } else {
+            lastError = nil
+            appliedGains = gains
+            appliedIDs = ids
+        }
     }
 
     func restore() {
-        for (id, table) in originals {
-            _ = table.red.withUnsafeBufferPointer { red in
-                table.green.withUnsafeBufferPointer { green in
-                    table.blue.withUnsafeBufferPointer { blue in
-                        CGSetDisplayTransferByTable(
-                            id,
-                            UInt32(table.red.count),
-                            red.baseAddress,
-                            green.baseAddress,
-                            blue.baseAddress
-                        )
-                    }
-                }
-            }
+        for id in Self.onlineDisplays() {
+            guard let table = originals[key(for: id)] else { continue }
+            _ = write(red: table.red, green: table.green, blue: table.blue, to: id)
         }
-        originals.removeAll()
+        appliedGains = nil
+        appliedIDs = []
     }
 
     private func originalTable(for id: CGDirectDisplayID) -> SavedTable {
-        if let saved = originals[id] { return saved }
+        let displayKey = key(for: id)
+        if let saved = originals[displayKey] { return saved }
         let capacity = 256
         var red = [CGGammaValue](repeating: 0, count: capacity)
         var green = [CGGammaValue](repeating: 0, count: capacity)
@@ -96,13 +93,48 @@ final class GammaController {
             let identity = (0..<capacity).map { CGGammaValue(Double($0) / Double(capacity - 1)) }
             table = SavedTable(red: identity, green: identity, blue: identity)
         }
-        originals[id] = table
+        originals[displayKey] = table
         return table
+    }
+
+    private func write(red: [CGGammaValue], green: [CGGammaValue], blue: [CGGammaValue], to id: CGDirectDisplayID) -> Bool {
+        let error = red.withUnsafeBufferPointer { redPointer in
+            green.withUnsafeBufferPointer { greenPointer in
+                blue.withUnsafeBufferPointer { bluePointer in
+                    CGSetDisplayTransferByTable(
+                        id,
+                        UInt32(red.count),
+                        redPointer.baseAddress,
+                        greenPointer.baseAddress,
+                        bluePointer.baseAddress
+                    )
+                }
+            }
+        }
+        return error == .success
     }
 
     private func compose(_ sample: CGGammaValue, gain: Double) -> CGGammaValue {
         CGGammaValue(min(1, max(0, Double(sample) * gain)))
     }
+
+    /// The Command Line Tools SDK does not declare CGDisplayCreateUUIDFromDisplayID.
+    /// The symbol is on macOS 10.15 and later, and it stays stable when a display's
+    /// ID changes after wake. Vendor, model, serial, and unit are the fallback.
+    private func key(for id: CGDirectDisplayID) -> String {
+        if let uuid = Self.displayUUID?(id)?.takeRetainedValue() {
+            return CFUUIDCreateString(nil, uuid) as String
+        }
+        return "\(CGDisplayVendorNumber(id)).\(CGDisplayModelNumber(id)).\(CGDisplaySerialNumber(id)).\(CGDisplayUnitNumber(id))"
+    }
+
+    private static let displayUUID: (@convention(c) (UInt32) -> Unmanaged<CFUUID>?)? = {
+        // The symbol lives outside the CoreGraphics image the SDK stubs, so the
+        // framework handle does not see it. RTLD_DEFAULT searches the process.
+        let defaultSearch = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+        guard let symbol = dlsym(defaultSearch, "CGDisplayCreateUUIDFromDisplayID") else { return nil }
+        return unsafeBitCast(symbol, to: (@convention(c) (UInt32) -> Unmanaged<CFUUID>?).self)
+    }()
 
     private static func onlineDisplays() -> [CGDirectDisplayID] {
         var count: UInt32 = 0

@@ -9,6 +9,7 @@ final class AppModel: ObservableObject {
     @Published var sunsetK: Double
     @Published var bedtimeK: Double
     @Published var wakeMinutes: Int
+    @Published var warmNotBeforeMinutes: Int
     @Published var band: Band = .daytime
     @Published var latitude: Double?
     @Published var longitude: Double?
@@ -28,12 +29,22 @@ final class AppModel: ObservableObject {
     @Published var daylightLabel = ""
     @Published var nowFraction: Double = 0
     @Published var pausedUntil: Date?
+    @Published var skippedBundleIDs: [String]
+    @Published var nudgeOffset: Double = 0
 
     let gamma = GammaController()
     var onUpdate: (() -> Void)?
+    private(set) var followsDevice: Bool
+    private(set) var lastOtherBundleID: String?
+    private(set) var lastOtherName: String?
+    private(set) var hold: ScreenHoldKind = .none
+    private(set) var panelOpen = false
+    private var nudgeUntil: Date?
+
     private let location = LocationService()
     private var timer: Timer?
     private let defaults = UserDefaults.standard
+    private let clock = DateFormatter()
 
     enum Band: String, CaseIterable, Identifiable {
         case daytime, sunset, bedtime
@@ -47,11 +58,18 @@ final class AppModel: ObservableObject {
         }
     }
 
+    enum ScreenHoldKind: Equatable {
+        case none
+        case fullscreen
+        case app(String)
+    }
+
     init() {
         daytimeK = ColorPoints.clampedKelvin(defaults.object(forKey: Key.day) as? Double ?? 6500)
         sunsetK = ColorPoints.clampedKelvin(defaults.object(forKey: Key.sunset) as? Double ?? 3400)
         bedtimeK = ColorPoints.clampedKelvin(defaults.object(forKey: Key.bed) as? Double ?? 1900)
         wakeMinutes = defaults.object(forKey: Key.wake) as? Int ?? 8 * 60
+        warmNotBeforeMinutes = defaults.object(forKey: Key.warm) as? Int ?? 17 * 60
         let storedPlace = defaults.string(forKey: Key.place) ?? ""
         placeName = storedPlace
         locationQuery = storedPlace
@@ -64,6 +82,10 @@ final class AppModel: ObservableObject {
         } else {
             launchAtLogin = defaults.bool(forKey: Key.login)
         }
+        followsDevice = defaults.bool(forKey: Key.follows)
+        skippedBundleIDs = defaults.stringArray(forKey: Key.skipped) ?? []
+        clock.timeStyle = .short
+        clock.dateStyle = .none
         // Keep a saved temperature that was below the floor from coming back as 1200 K.
         if let stored = defaults.object(forKey: Key.day) as? Double, stored != daytimeK {
             defaults.set(daytimeK, forKey: Key.day)
@@ -76,15 +98,16 @@ final class AppModel: ObservableObject {
         }
         syncLoginStatus()
 
-        location.onPlace = { [weak self] name, place in
+        location.onPlace = { [weak self] name, place, follows in
             Task { @MainActor in
-                self?.applyPlace(name, place.coordinate.latitude, place.coordinate.longitude)
+                self?.applyPlace(name, place.coordinate.latitude, place.coordinate.longitude, followsDevice: follows)
             }
         }
         location.onFailure = { [weak self] message in
             Task { @MainActor in
                 self?.isSearching = false
                 self?.notice = message
+                self?.onUpdate?()
             }
         }
     }
@@ -94,6 +117,11 @@ final class AppModel: ObservableObject {
     }
 
     var presetName: String { points.presetName }
+
+    var isPaused: Bool {
+        if let pausedUntil, pausedUntil > Date() { return true }
+        return false
+    }
 
     var sliderKelvin: Double {
         get {
@@ -116,16 +144,22 @@ final class AppModel: ObservableObject {
     }
 
     func start() {
-        refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
-        }
-        let center = NSWorkspace.shared.notificationCenter
-        center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                self?.gamma.restore()
-                self?.refresh()
+                guard let self else { return }
+                self.gamma.restore()
+                if self.followsDevice { self.location.refreshIfAuthorized() }
+                self.rememberOtherApp()
+                self.hold = self.makeHold()
+                self.refresh()
             }
+        }
+        workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.noteEnvironment() }
+        }
+        workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.noteEnvironment() }
         }
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -133,15 +167,32 @@ final class AppModel: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.gamma.restore()
-                self?.refresh()
+                guard let self else { return }
+                self.gamma.restore()
+                self.rememberOtherApp()
+                self.hold = self.makeHold()
+                self.refresh()
             }
         }
+        rememberOtherApp()
+        hold = makeHold()
+        refresh()
     }
 
     func shutdown() {
         timer?.invalidate()
         gamma.restore()
+    }
+
+    func setPanelOpen(_ open: Bool) {
+        guard panelOpen != open else { return }
+        panelOpen = open
+        if !open {
+            samples = []
+            sunUp = []
+            daylightLabel = ""
+        }
+        refresh()
     }
 
     func applyPreset(named name: String) {
@@ -155,6 +206,15 @@ final class AppModel: ObservableObject {
 
     func shiftWake(by minutes: Int) {
         wakeMinutes = (wakeMinutes + minutes + 24 * 60) % (24 * 60)
+        if nudgeOffset != 0 {
+            nudgeUntil = nextWakeDate(after: Date())
+        }
+        persist()
+        refresh()
+    }
+
+    func shiftWarmNotBefore(by minutes: Int) {
+        warmNotBeforeMinutes = (warmNotBeforeMinutes + minutes + 24 * 60) % (24 * 60)
         persist()
         refresh()
     }
@@ -162,12 +222,14 @@ final class AppModel: ObservableObject {
     func searchLocation() {
         notice = ""
         isSearching = true
+        onUpdate?()
         location.search(locationQuery)
     }
 
     func useCurrentLocation() {
         notice = ""
         isSearching = true
+        onUpdate?()
         location.requestCurrent()
     }
 
@@ -188,9 +250,20 @@ final class AppModel: ObservableObject {
     }
 
     func pauseForAnHour() {
-        pausedUntil = Date().addingTimeInterval(60 * 60)
-        gamma.restore()
-        refresh()
+        beginPause(until: Date().addingTimeInterval(60 * 60))
+    }
+
+    func pauseUntilSunrise() {
+        guard let schedule = makeSchedule(), let sunrise = schedule.nextSunrise(after: Date()) else { return }
+        beginPause(until: sunrise)
+    }
+
+    func pauseUntilWake() {
+        beginPause(until: nextWakeDate(after: Date()))
+    }
+
+    var sunrisePauseAvailable: Bool {
+        makeSchedule()?.nextSunrise(after: Date()) != nil
     }
 
     func resume() {
@@ -198,54 +271,117 @@ final class AppModel: ObservableObject {
         refresh()
     }
 
-    var isPaused: Bool {
-        if let pausedUntil, pausedUntil > Date() { return true }
-        return false
+    /// Scroll up (positive steps) warms the screen. The offset clears at the next wake.
+    func nudge(steps: Int) {
+        guard steps != 0, !isPaused else { return }
+        nudgeOffset = min(2_000, max(-2_000, nudgeOffset - Double(steps) * 50))
+        nudgeUntil = nudgeOffset == 0 ? nil : nextWakeDate(after: Date())
+        refresh()
+    }
+
+    func addFrontmostApp() {
+        guard let id = lastOtherBundleID, id != Bundle.main.bundleIdentifier else {
+            notice = "Switch to an app, then add it."
+            onUpdate?()
+            return
+        }
+        if skippedBundleIDs.contains(id) {
+            notice = "\(lastOtherName ?? "That app") is already skipped."
+            onUpdate?()
+            return
+        }
+        skippedBundleIDs.append(id)
+        notice = ""
+        persist()
+        hold = makeHold()
+        refresh()
+    }
+
+    func removeSkipped(_ bundleID: String) {
+        skippedBundleIDs.removeAll { $0 == bundleID }
+        persist()
+        hold = makeHold()
+        refresh()
+    }
+
+    func appName(for bundleID: String) -> String {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+            return bundleID
+        }
+        return FileManager.default.displayName(atPath: url.path)
+    }
+
+    func menuTitle() -> String {
+        if isPaused, let pausedUntil {
+            return "Paused until \(clock.string(from: pausedUntil))"
+        }
+        switch hold {
+        case .fullscreen:
+            return "Holding for fullscreen"
+        case .app(let name):
+            return "Holding for \(name)"
+        case .none:
+            break
+        }
+        guard latitude != nil else { return "Set your location" }
+        let kelvin = "Now \(appliedKelvin) K"
+        let nudged = nudgeOffset == 0 ? kelvin : "\(kelvin), nudged"
+        guard let schedule = makeSchedule(), let change = schedule.upcomingChange(after: Date()) else {
+            return nudged
+        }
+        return "\(nudged) · \(change.label) at \(clock.string(from: change.date))"
     }
 
     func refresh() {
-        defer { onUpdate?() }
-        if let pausedUntil, pausedUntil <= Date() {
+        defer {
+            onUpdate?()
+            armTimer()
+        }
+        let now = Date()
+        if let pausedUntil, pausedUntil <= now {
             self.pausedUntil = nil
         }
-        guard let latitude, let longitude else {
+        clearNudgeIfExpired(at: now)
+        guard let schedule = makeSchedule() else {
             phase = .night
             title = "Set your location."
             detail = "Search for a city, or use the arrow for where you are."
             samples = []
-            gamma.restore()
+            sunUp = []
+            if gamma.isShifting { gamma.restore() }
             return
         }
-        let now = Date()
-        let schedule = Schedule(
-            points: points,
-            wakeMinutes: wakeMinutes,
-            latitude: latitude,
-            longitude: longitude
-        )
-        let kelvin = schedule.kelvin(at: now)
+        let kelvin = clamped(schedule.kelvin(at: now) + nudgeOffset)
         appliedKelvin = Int(kelvin.rounded())
-        phase = ClockCopy.phase(now: now, latitude: latitude, longitude: longitude, timeZone: .current)
+        phase = ClockCopy.phase(
+            now: now,
+            latitude: schedule.latitude,
+            longitude: schedule.longitude,
+            timeZone: .current
+        )
         title = phase.title
         if isPaused, let pausedUntil {
-            let formatter = DateFormatter()
-            formatter.timeStyle = .short
-            detail = "Paused until \(formatter.string(from: pausedUntil))"
-            gamma.restore()
+            detail = "Paused until \(clock.string(from: pausedUntil))"
+            if gamma.isShifting { gamma.restore() }
+        } else if hold != .none {
+            detail = holdDetail()
+            if gamma.isShifting { gamma.restore() }
         } else {
             detail = ClockCopy.detail(
                 now: now,
                 wakeMinutes: wakeMinutes,
                 kelvin: appliedKelvin,
-                latitude: latitude,
-                longitude: longitude,
+                latitude: schedule.latitude,
+                longitude: schedule.longitude,
                 timeZone: .current
             )
+            if nudgeOffset != 0 { detail += " · nudged" }
             gamma.apply(kelvin: kelvin)
             if let warning = gamma.lastError {
                 notice = warning
             }
         }
+        guard panelOpen else { return }
         let cycle = schedule.cycle(containing: now)
         samples = schedule.samples(containing: now, count: 97)
         sunUp = cycle.sunUp.map { $0.lowerBound...$0.upperBound }
@@ -258,24 +394,131 @@ final class AppModel: ObservableObject {
         }
     }
 
-    var wakeLabel: String {
+    var wakeLabel: String { clockLabel(wakeMinutes) }
+    var warmLabel: String { clockLabel(warmNotBeforeMinutes) }
+
+    private func beginPause(until date: Date) {
+        pausedUntil = date
+        gamma.restore()
+        refresh()
+    }
+
+    private func makeSchedule() -> Schedule? {
+        guard let latitude, let longitude else { return nil }
+        return Schedule(
+            points: points,
+            wakeMinutes: wakeMinutes,
+            latitude: latitude,
+            longitude: longitude,
+            warmNotBeforeMinutes: warmNotBeforeMinutes
+        )
+    }
+
+    private func noteEnvironment() {
+        let previous = hold
+        rememberOtherApp()
+        hold = makeHold()
+        if hold != previous { refresh() }
+    }
+
+    private func rememberOtherApp() {
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              let id = app.bundleIdentifier,
+              id != Bundle.main.bundleIdentifier else { return }
+        lastOtherBundleID = id
+        lastOtherName = app.localizedName ?? id
+    }
+
+    private func makeHold() -> ScreenHoldKind {
+        if ScreenHold.isFullscreen() { return .fullscreen }
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              let id = app.bundleIdentifier,
+              id != Bundle.main.bundleIdentifier,
+              skippedBundleIDs.contains(id) else { return .none }
+        return .app(app.localizedName ?? appName(for: id))
+    }
+
+    private func holdDetail() -> String {
+        switch hold {
+        case .fullscreen:
+            return "Holding the original color for a fullscreen window."
+        case .app(let name):
+            return "Holding the original color for \(name)."
+        case .none:
+            return detail
+        }
+    }
+
+    private func clearNudgeIfExpired(at date: Date) {
+        guard let nudgeUntil, date >= nudgeUntil else { return }
+        nudgeOffset = 0
+        self.nudgeUntil = nil
+    }
+
+    private func nextWakeDate(after date: Date) -> Date {
+        let today = wakeInstant(on: date)
+        if today > date { return today }
+        return today.addingTimeInterval(86_400)
+    }
+
+    private func wakeInstant(on date: Date) -> Date {
         let calendar = Calendar(identifier: .gregorian)
-        var parts = calendar.dateComponents([.year, .month, .day], from: Date())
+        var parts = calendar.dateComponents([.year, .month, .day], from: date)
         parts.hour = wakeMinutes / 60
         parts.minute = wakeMinutes % 60
+        parts.second = 0
+        return calendar.date(from: parts) ?? date
+    }
+
+    private func armTimer() {
+        timer?.invalidate()
+        let interval = nextTickInterval()
+        let timer = Timer(timeInterval: interval, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+        timer.tolerance = panelOpen || interval <= 30 ? 1 : min(30, interval / 10)
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    private func nextTickInterval() -> TimeInterval {
+        let now = Date()
+        guard let schedule = makeSchedule() else { return 60 }
+        let untilEvent = max(schedule.nextEvent(after: now).timeIntervalSince(now) + 0.4, 1)
+        if let pausedUntil, pausedUntil > now {
+            let untilPause = max(pausedUntil.timeIntervalSince(now) + 0.4, 1)
+            if panelOpen { return min(30, untilPause) }
+            return min(untilPause, 6 * 3600)
+        }
+        if panelOpen || schedule.isRamping(at: now) {
+            return min(30, untilEvent)
+        }
+        return min(untilEvent, 6 * 3600)
+    }
+
+    private func clamped(_ value: Double) -> Double {
+        min(ColorPoints.maximumKelvin, max(ColorPoints.minimumKelvin, value))
+    }
+
+    private func clockLabel(_ minutes: Int) -> String {
+        let calendar = Calendar(identifier: .gregorian)
+        var parts = calendar.dateComponents([.year, .month, .day], from: Date())
+        parts.hour = minutes / 60
+        parts.minute = minutes % 60
         let date = calendar.date(from: parts) ?? Date()
         let formatter = DateFormatter()
         formatter.dateFormat = "H:mm"
         return formatter.string(from: date)
     }
 
-    private func applyPlace(_ name: String, _ latitude: Double, _ longitude: Double) {
+    private func applyPlace(_ name: String, _ latitude: Double, _ longitude: Double, followsDevice: Bool) {
         isSearching = false
         notice = ""
         placeName = name
         locationQuery = name
         self.latitude = latitude
         self.longitude = longitude
+        self.followsDevice = followsDevice
         persist()
         refresh()
     }
@@ -285,7 +528,10 @@ final class AppModel: ObservableObject {
         defaults.set(sunsetK, forKey: Key.sunset)
         defaults.set(bedtimeK, forKey: Key.bed)
         defaults.set(wakeMinutes, forKey: Key.wake)
+        defaults.set(warmNotBeforeMinutes, forKey: Key.warm)
         defaults.set(placeName, forKey: Key.place)
+        defaults.set(followsDevice, forKey: Key.follows)
+        defaults.set(skippedBundleIDs, forKey: Key.skipped)
         if let latitude, let longitude {
             defaults.set(latitude, forKey: Key.lat)
             defaults.set(longitude, forKey: Key.lon)
@@ -315,9 +561,12 @@ final class AppModel: ObservableObject {
         static let sunset = "sunsetK"
         static let bed = "bedtimeK"
         static let wake = "wakeMinutes"
+        static let warm = "warmNotBeforeMinutes"
         static let place = "placeName"
         static let lat = "latitude"
         static let lon = "longitude"
         static let login = "launchAtLogin"
+        static let follows = "followsDevice"
+        static let skipped = "skippedBundleIDs"
     }
 }
