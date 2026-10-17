@@ -13,7 +13,7 @@ public struct ColorPoints: Equatable, Sendable {
 
     public static let minimumKelvin = 1900.0
     public static let maximumKelvin = 6500.0
-    public static let recommended = ColorPoints(daytime: 6500, sunset: 3400, bedtime: 1900)
+    public static let recommended = ColorPoints(daytime: 6500, sunset: 3400, bedtime: 2300)
 
     public static let presets: [(name: String, points: ColorPoints)] = [
         ("Recommended", .recommended),

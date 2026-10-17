@@ -22,10 +22,10 @@ final class GammaController {
 
     var isShifting: Bool { appliedGains != nil }
 
-    func apply(kelvin: Double) {
+    func apply(kelvin: Double, force: Bool = false) {
         let gains = WhitePoint.gains(kelvin: kelvin)
         let ids = Self.onlineDisplays()
-        if lastError == nil, gains == appliedGains, ids == appliedIDs { return }
+        if !force, lastError == nil, gains == appliedGains, ids == appliedIDs { return }
 
         var failed = false
         for id in ids {

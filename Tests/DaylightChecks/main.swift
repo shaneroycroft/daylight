@@ -37,9 +37,9 @@ near(schedule.kelvin(at: date(8, 0)), 6500, 1, "wake")
 let sunset = moment.sunset!
 let during = schedule.kelvin(at: sunset)
 expect(during > 3400 && during < 6500, "sunset ramp \(during)")
-near(schedule.kelvin(at: date(23, 30)), 1900, 1, "late")
+near(schedule.kelvin(at: date(23, 30)), 2300, 1, "late")
 let beforeWake = schedule.kelvin(at: date(7, 30))
-expect(beforeWake > 1900 && beforeWake < 6500, "morning ramp \(beforeWake)")
+expect(beforeWake > 2300 && beforeWake < 6500, "morning ramp \(beforeWake)")
 
 let neutral = WhitePoint.gains(kelvin: 6500)
 near(neutral.red, 1, 0.001, "red")

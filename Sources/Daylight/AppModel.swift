@@ -60,14 +60,13 @@ final class AppModel: ObservableObject {
 
     enum ScreenHoldKind: Equatable {
         case none
-        case fullscreen
         case app(String)
     }
 
     init() {
         daytimeK = ColorPoints.clampedKelvin(defaults.object(forKey: Key.day) as? Double ?? 6500)
         sunsetK = ColorPoints.clampedKelvin(defaults.object(forKey: Key.sunset) as? Double ?? 3400)
-        bedtimeK = ColorPoints.clampedKelvin(defaults.object(forKey: Key.bed) as? Double ?? 1900)
+        bedtimeK = ColorPoints.clampedKelvin(defaults.object(forKey: Key.bed) as? Double ?? ColorPoints.recommended.bedtime)
         wakeMinutes = defaults.object(forKey: Key.wake) as? Int ?? 8 * 60
         warmNotBeforeMinutes = defaults.object(forKey: Key.warm) as? Int ?? 17 * 60
         let storedPlace = defaults.string(forKey: Key.place) ?? ""
@@ -95,6 +94,15 @@ final class AppModel: ObservableObject {
         }
         if let stored = defaults.object(forKey: Key.bed) as? Double, stored != bedtimeK {
             defaults.set(bedtimeK, forKey: Key.bed)
+        }
+        // Recommended bedtime moved from 1900 K to 2300 K. Lift a saved copy of
+        // that preset once. A bedtime chosen by hand, including 1900 K, stays.
+        if !defaults.bool(forKey: Key.bedtimeLift) {
+            if daytimeK == 6500, sunsetK == 3400, bedtimeK == 1900 {
+                bedtimeK = ColorPoints.recommended.bedtime
+                defaults.set(bedtimeK, forKey: Key.bed)
+            }
+            defaults.set(true, forKey: Key.bedtimeLift)
         }
         syncLoginStatus()
 
@@ -156,10 +164,10 @@ final class AppModel: ObservableObject {
             }
         }
         workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.noteEnvironment() }
+            Task { @MainActor in self?.noteFrontmostApp() }
         }
         workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.noteEnvironment() }
+            Task { @MainActor in self?.noteSpaceChange() }
         }
         NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
@@ -315,13 +323,8 @@ final class AppModel: ObservableObject {
         if isPaused, let pausedUntil {
             return "Paused until \(clock.string(from: pausedUntil))"
         }
-        switch hold {
-        case .fullscreen:
-            return "Holding for fullscreen"
-        case .app(let name):
+        if case .app(let name) = hold {
             return "Holding for \(name)"
-        case .none:
-            break
         }
         guard latitude != nil else { return "Set your location" }
         let kelvin = "Now \(appliedKelvin) K"
@@ -332,7 +335,7 @@ final class AppModel: ObservableObject {
         return "\(nudged) · \(change.label) at \(clock.string(from: change.date))"
     }
 
-    func refresh() {
+    func refresh(forceGamma: Bool = false) {
         defer {
             onUpdate?()
             armTimer()
@@ -376,7 +379,7 @@ final class AppModel: ObservableObject {
                 timeZone: .current
             )
             if nudgeOffset != 0 { detail += " · nudged" }
-            gamma.apply(kelvin: kelvin)
+            gamma.apply(kelvin: kelvin, force: forceGamma)
             if let warning = gamma.lastError {
                 notice = warning
             }
@@ -414,11 +417,19 @@ final class AppModel: ObservableObject {
         )
     }
 
-    private func noteEnvironment() {
+    private func noteFrontmostApp() {
         let previous = hold
         rememberOtherApp()
         hold = makeHold()
         if hold != previous { refresh() }
+    }
+
+    /// A fullscreen video often changes spaces, and macOS can clear the gamma
+    /// table when that happens. Write the current tint back. Skip still holds.
+    private func noteSpaceChange() {
+        rememberOtherApp()
+        hold = makeHold()
+        refresh(forceGamma: true)
     }
 
     private func rememberOtherApp() {
@@ -430,7 +441,6 @@ final class AppModel: ObservableObject {
     }
 
     private func makeHold() -> ScreenHoldKind {
-        if ScreenHold.isFullscreen() { return .fullscreen }
         guard let app = NSWorkspace.shared.frontmostApplication,
               let id = app.bundleIdentifier,
               id != Bundle.main.bundleIdentifier,
@@ -440,8 +450,6 @@ final class AppModel: ObservableObject {
 
     private func holdDetail() -> String {
         switch hold {
-        case .fullscreen:
-            return "Holding the original color for a fullscreen window."
         case .app(let name):
             return "Holding the original color for \(name)."
         case .none:
@@ -568,5 +576,6 @@ final class AppModel: ObservableObject {
         static let login = "launchAtLogin"
         static let follows = "followsDevice"
         static let skipped = "skippedBundleIDs"
+        static let bedtimeLift = "bedtimeLiftedFrom1900"
     }
 }

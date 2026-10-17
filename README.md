@@ -11,11 +11,11 @@ The idea belongs to [f.lux](https://justgetflux.com). I used f.lux for years, an
 - Keeps the daytime color until a clock time you choose when the sun sets earlier than that. A later sunset still follows the sun. The default is 17:00.
 - Looks up sunrise and sunset from a city search or from your current location. A searched city is saved on this Mac. If you use current location, Daylight checks it again once after the Mac wakes. It does not keep a location session running.
 - Remembers wake time, the earliest evening, colors, place, skipped apps, and whether to start at login.
-- Skips the color shift while a window is fullscreen, or while an app you added with Skip is in front. The original color comes back when that ends.
+- Keeps the color shift in fullscreen. Skips it only while an app you added with Skip is in front. The original color comes back when you leave that app.
 
-Color temperature runs from 1900 K to 6500 K in steps of 50 K. 6500 K is an unchanged screen. 1900 K is the warmest setting.
+Color temperature runs from 1900 K to 6500 K in steps of 50 K. 6500 K is an unchanged screen. 1900 K is the warmest the slider allows. Recommended bedtime is 2300 K.
 
-Presets are Recommended (6500 / 3400 / 1900), Halogen, Candlelight, and Ember. Anything else is saved as custom colors.
+Presets are Recommended (6500 / 3400 / 2300), Halogen, Candlelight, and Ember. Anything else is saved as custom colors.
 
 ## Using it
 
