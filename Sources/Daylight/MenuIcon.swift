@@ -20,9 +20,9 @@ enum MenuIcon {
         return canvas
     }
 
-    /// Neighboring status icons are about 18 pt of ink, centered in the slot.
+    /// Wi-Fi, Spotlight, and Control Center are about 13 pt of ink in the menu bar.
     /// Match that height and rest every phase on the same bottom edge.
-    private static let inkHeight: CGFloat = 18
+    private static let inkHeight: CGFloat = 13
 
     private static func symbolName(for phase: SkyPhase) -> String {
         switch phase {
