@@ -43,6 +43,12 @@ final class AppModel: ObservableObject {
 
     private let location = LocationService()
     private var timer: Timer?
+    private var screenWatch: Task<Void, Never>?
+    private var spaceFollowUp: Task<Void, Never>?
+    private var lastScreenWatch = Date.distantPast
+    private var lastSpaceRewrite = Date.distantPast
+    /// Corrective gamma writes in the current video burst. A write that does not stick must not repeat.
+    private var gammaCorrections = 0
     private let defaults = UserDefaults.standard
     private let clock = DateFormatter()
 
@@ -174,13 +180,7 @@ final class AppModel: ObservableObject {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.gamma.restore()
-                self.rememberOtherApp()
-                self.hold = self.makeHold()
-                self.refresh()
-            }
+            Task { @MainActor in self?.noteScreenParameters() }
         }
         rememberOtherApp()
         hold = makeHold()
@@ -189,6 +189,8 @@ final class AppModel: ObservableObject {
 
     func shutdown() {
         timer?.invalidate()
+        screenWatch?.cancel()
+        spaceFollowUp?.cancel()
         gamma.restore()
     }
 
@@ -424,12 +426,69 @@ final class AppModel: ObservableObject {
         if hold != previous { refresh() }
     }
 
+    /// YouTube on an XDR display posts screen-parameter changes for the whole time
+    /// a video plays, because the EDR headroom moves. Restoring and rewriting gamma
+    /// on each one flashes the tint off and on. Read occasionally, and write only
+    /// if macOS actually cleared the table.
+    private func noteScreenParameters() {
+        guard !gamma.recentlyWroteTable else { return }
+        rememberOtherApp()
+        let previous = hold
+        hold = makeHold()
+        if hold != previous || gamma.displaySetChanged {
+            gammaCorrections = 0
+            refresh()
+            return
+        }
+        let now = Date()
+        guard now.timeIntervalSince(lastScreenWatch) > 2 else { return }
+        lastScreenWatch = now
+        screenWatch?.cancel()
+        screenWatch = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            guard !Task.isCancelled else { return }
+            self.correctClearedTint()
+        }
+    }
+
     /// A fullscreen video often changes spaces, and macOS can clear the gamma
-    /// table when that happens. Write the current tint back. Skip still holds.
+    /// table when that happens. Write the current tint back once. A burst of
+    /// space events must not rewrite on every one — each rewrite flashes the panel.
     private func noteSpaceChange() {
         rememberOtherApp()
+        let previous = hold
         hold = makeHold()
-        refresh(forceGamma: true)
+        gammaCorrections = 0
+        let now = Date()
+        if hold != previous || now.timeIntervalSince(lastSpaceRewrite) > 1.5 {
+            lastSpaceRewrite = now
+            refresh(forceGamma: true)
+        }
+        spaceFollowUp?.cancel()
+        spaceFollowUp = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled else { return }
+            self.correctClearedTint()
+        }
+    }
+
+    private func correctClearedTint() {
+        if isPaused || hold != .none {
+            if gamma.isShifting { gamma.restore() }
+            return
+        }
+        guard let schedule = makeSchedule() else {
+            if gamma.isShifting { gamma.restore() }
+            return
+        }
+        let kelvin = clamped(schedule.kelvin(at: Date()) + nudgeOffset)
+        if gamma.liveTableMatches(kelvin: kelvin) {
+            gammaCorrections = 0
+            return
+        }
+        guard gammaCorrections < 1 else { return }
+        gammaCorrections += 1
+        gamma.apply(kelvin: kelvin, force: true)
     }
 
     private func rememberOtherApp() {

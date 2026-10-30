@@ -18,14 +18,25 @@ final class GammaController {
     private var originals: [String: SavedTable] = [:]
     private var appliedGains: RGBGains?
     private var appliedIDs: [CGDirectDisplayID] = []
+    private var ignoreDisplayChangesUntil = Date.distantPast
     private(set) var lastError: String?
 
     var isShifting: Bool { appliedGains != nil }
+
+    /// A table write can post a screen-parameter notification. That echo is not a new display change.
+    var recentlyWroteTable: Bool { Date() < ignoreDisplayChangesUntil }
+
+    /// True when a display was added, removed, or given a new ID since the last successful write.
+    var displaySetChanged: Bool {
+        guard isShifting else { return false }
+        return Self.onlineDisplays() != appliedIDs
+    }
 
     func apply(kelvin: Double, force: Bool = false) {
         let gains = WhitePoint.gains(kelvin: kelvin)
         let ids = Self.onlineDisplays()
         if !force, lastError == nil, gains == appliedGains, ids == appliedIDs { return }
+        markWrote()
 
         var failed = false
         for id in ids {
@@ -52,6 +63,7 @@ final class GammaController {
     }
 
     func restore() {
+        markWrote()
         for id in Self.onlineDisplays() {
             guard let table = originals[key(for: id)] else { continue }
             _ = write(red: table.red, green: table.green, blue: table.blue, to: id)
@@ -60,9 +72,50 @@ final class GammaController {
         appliedIDs = []
     }
 
+    /// The tint is still what we wrote. A cleared or replaced table returns false.
+    func liveTableMatches(kelvin: Double) -> Bool {
+        guard lastError == nil, let appliedGains else { return false }
+        let gains = WhitePoint.gains(kelvin: kelvin)
+        let ids = Self.onlineDisplays()
+        guard gains == appliedGains, ids == appliedIDs else { return false }
+        for id in ids {
+            guard let original = originals[key(for: id)],
+                  let live = readTable(for: id),
+                  live.red.count == original.red.count,
+                  !live.red.isEmpty else { return false }
+            for index in [live.red.count / 2, live.red.count - 1] {
+                if !close(live.red[index], compose(original.red[index], gain: gains.red)) { return false }
+                if !close(live.green[index], compose(original.green[index], gain: gains.green)) { return false }
+                if !close(live.blue[index], compose(original.blue[index], gain: gains.blue)) { return false }
+            }
+        }
+        return true
+    }
+
+    private func markWrote() {
+        ignoreDisplayChangesUntil = Date().addingTimeInterval(0.35)
+    }
+
+    private func close(_ live: CGGammaValue, _ expected: CGGammaValue) -> Bool {
+        abs(Double(live) - Double(expected)) < 0.02
+    }
+
     private func originalTable(for id: CGDirectDisplayID) -> SavedTable {
         let displayKey = key(for: id)
         if let saved = originals[displayKey] { return saved }
+        let table: SavedTable
+        if let live = readTable(for: id) {
+            table = live
+        } else {
+            let capacity = 256
+            let identity = (0..<capacity).map { CGGammaValue(Double($0) / Double(capacity - 1)) }
+            table = SavedTable(red: identity, green: identity, blue: identity)
+        }
+        originals[displayKey] = table
+        return table
+    }
+
+    private func readTable(for id: CGDirectDisplayID) -> SavedTable? {
         let capacity = 256
         var red = [CGGammaValue](repeating: 0, count: capacity)
         var green = [CGGammaValue](repeating: 0, count: capacity)
@@ -82,19 +135,12 @@ final class GammaController {
                 }
             }
         }
-        let table: SavedTable
-        if error == .success, count > 1 {
-            table = SavedTable(
-                red: Array(red.prefix(Int(count))),
-                green: Array(green.prefix(Int(count))),
-                blue: Array(blue.prefix(Int(count)))
-            )
-        } else {
-            let identity = (0..<capacity).map { CGGammaValue(Double($0) / Double(capacity - 1)) }
-            table = SavedTable(red: identity, green: identity, blue: identity)
-        }
-        originals[displayKey] = table
-        return table
+        guard error == .success, count > 1 else { return nil }
+        return SavedTable(
+            red: Array(red.prefix(Int(count))),
+            green: Array(green.prefix(Int(count))),
+            blue: Array(blue.prefix(Int(count)))
+        )
     }
 
     private func write(red: [CGGammaValue], green: [CGGammaValue], blue: [CGGammaValue], to id: CGDirectDisplayID) -> Bool {
