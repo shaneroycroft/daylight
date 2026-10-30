@@ -40,23 +40,25 @@ final class PreferencesController: NSViewController {
 
         let ink = NSColor.labelColor
         let steel = NSColor.secondaryLabelColor
+        let body = NSFont.systemFont(ofSize: 13)
+        let digits = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
 
         titleLabel.font = .systemFont(ofSize: 17, weight: .semibold)
         titleLabel.textColor = ink
-        detailLabel.font = .systemFont(ofSize: 15)
+        detailLabel.font = body
         detailLabel.textColor = steel
         detailLabel.alignment = .center
-        kelvinLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
-        kelvinLabel.textColor = .secondaryLabelColor
+        kelvinLabel.font = digits
+        kelvinLabel.textColor = steel
         kelvinLabel.alignment = .right
-        wakeLabel.font = .systemFont(ofSize: 22, weight: .medium)
+        wakeLabel.font = digits
         wakeLabel.textColor = steel
-        warmLabel.font = .monospacedDigitSystemFont(ofSize: 15, weight: .medium)
+        warmLabel.font = digits
         warmLabel.textColor = steel
-        coordinateLabel.font = .systemFont(ofSize: 12)
+        coordinateLabel.font = body
         coordinateLabel.textColor = .tertiaryLabelColor
         coordinateLabel.alignment = .center
-        noticeLabel.font = .systemFont(ofSize: 12)
+        noticeLabel.font = body
         noticeLabel.textColor = .systemRed
         noticeLabel.alignment = .center
 
@@ -83,7 +85,7 @@ final class PreferencesController: NSViewController {
         locationField.placeholderString = "City"
         locationField.target = self
         locationField.action = #selector(search)
-        locationField.font = .systemFont(ofSize: 13)
+        locationField.font = body
         locationField.textColor = .controlTextColor
         locationField.backgroundColor = .textBackgroundColor
         locationField.isBezeled = true
@@ -108,7 +110,7 @@ final class PreferencesController: NSViewController {
 
         loginCheckbox.target = self
         loginCheckbox.action = #selector(loginToggled)
-        loginCheckbox.font = .systemFont(ofSize: 13, weight: .medium)
+        loginCheckbox.font = body
 
         let done = NSButton(title: "Done", target: self, action: #selector(closePanel))
         done.bezelStyle = .rounded
@@ -125,7 +127,7 @@ final class PreferencesController: NSViewController {
         kelvinLabel.setContentHuggingPriority(.required, for: .horizontal)
         kelvinLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        let wakeRow = NSStackView(views: [earlier, wakeLabel, later, label("is when I wake up.", size: 16, color: steel)])
+        let wakeRow = NSStackView(views: [earlier, wakeLabel, later, label("is when I wake up.", size: 13, color: steel)])
         wakeRow.orientation = .horizontal
         wakeRow.alignment = .centerY
         wakeRow.spacing = 6
@@ -142,8 +144,8 @@ final class PreferencesController: NSViewController {
 
         skipPopup.target = self
         skipPopup.action = #selector(skipSelectionChanged)
-        skipPopup.controlSize = .small
-        skipPopup.font = .systemFont(ofSize: 12)
+        skipPopup.controlSize = .regular
+        skipPopup.font = body
         let skipAdd = symbolButton("plus", "Add the app in front", #selector(addSkippedApp))
         skipRemove.image = NSImage(systemSymbolName: "minus", accessibilityDescription: "Remove the selected app")
         skipRemove.bezelStyle = .rounded
@@ -151,7 +153,7 @@ final class PreferencesController: NSViewController {
         skipRemove.target = self
         skipRemove.action = #selector(removeSkippedApp)
         let skipRow = NSStackView(views: [
-            label("Skip", size: 13, weight: .semibold, color: ink),
+            label("Skip", size: 13, color: ink),
             skipPopup,
             skipAdd,
             skipRemove,
@@ -161,7 +163,7 @@ final class PreferencesController: NSViewController {
         skipPopup.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         let locationRow = NSStackView(views: [
-            label("Location:", size: 16, weight: .semibold, color: ink),
+            label("Location", size: 13, color: ink),
             locate,
             locationField,
             searchButton,
@@ -462,7 +464,7 @@ final class DayGraphView: NSView {
 
         if let first = sunUp.first, !daylightLabel.isEmpty {
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+                .font: NSFont.systemFont(ofSize: 13),
                 .foregroundColor: caption,
             ]
             (daylightLabel as NSString).draw(
