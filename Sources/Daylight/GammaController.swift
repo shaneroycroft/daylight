@@ -12,9 +12,10 @@ final class GammaController {
         var blue: [CGGammaValue]
     }
 
-    /// First table captured for a display UUID. Screen changes compose against
-    /// this instead of reading back a table Daylight already wrote. A profile
-    /// change made while Daylight is running is picked up on the next launch.
+    /// First table captured for a display UUID, with a cloned white-point scale
+    /// divided back out. Screen changes compose against this instead of reading
+    /// back a table Daylight already wrote. A profile change made while Daylight
+    /// is running is picked up on the next launch.
     private var originals: [String: SavedTable] = [:]
     private var appliedGains: RGBGains?
     private var appliedIDs: [CGDirectDisplayID] = []
@@ -105,7 +106,7 @@ final class GammaController {
         if let saved = originals[displayKey] { return saved }
         let table: SavedTable
         if let live = readTable(for: id) {
-            table = live
+            table = withoutClonedTint(live)
         } else {
             let capacity = 256
             let identity = (0..<capacity).map { CGGammaValue(Double($0) / Double(capacity - 1)) }
@@ -113,6 +114,21 @@ final class GammaController {
         }
         originals[displayKey] = table
         return table
+    }
+
+    /// A second display often appears already wearing the tint of the screen
+    /// Daylight was driving. That inherited ramp is not its original table.
+    private func withoutClonedTint(_ live: SavedTable) -> SavedTable {
+        let recovered = GammaRamp(
+            red: live.red.map(Double.init),
+            green: live.green.map(Double.init),
+            blue: live.blue.map(Double.init)
+        ).withoutClonedTint(applied: appliedGains)
+        return SavedTable(
+            red: recovered.red.map { CGGammaValue($0) },
+            green: recovered.green.map { CGGammaValue($0) },
+            blue: recovered.blue.map { CGGammaValue($0) }
+        )
     }
 
     private func readTable(for id: CGDirectDisplayID) -> SavedTable? {

@@ -160,6 +160,42 @@ if let winterSunset = winterSun.sunset {
     failures.append("missing winter sunset")
 }
 
+func identityRamp(_ count: Int) -> [Double] {
+    (0..<count).map { Double($0) / Double(count - 1) }
+}
+
+func scaled(_ samples: [Double], by gain: Double) -> [Double] {
+    samples.map { $0 * gain }
+}
+
+let steps = 32
+let neutralRamp = GammaRamp(red: identityRamp(steps), green: identityRamp(steps), blue: identityRamp(steps))
+let bedtime = WhitePoint.gains(kelvin: 2300)
+let clonedBedtime = GammaRamp(
+    red: scaled(neutralRamp.red, by: bedtime.red),
+    green: scaled(neutralRamp.green, by: bedtime.green),
+    blue: scaled(neutralRamp.blue, by: bedtime.blue)
+)
+let recoveredFromApplied = clonedBedtime.withoutClonedTint(applied: bedtime)
+near(recoveredFromApplied.blue[steps - 1], 1, 0.001, "cloned bedtime unscaled")
+near(recoveredFromApplied.green[steps / 2], 0.5, 0.02, "cloned bedtime mid")
+let recoveredCold = clonedBedtime.withoutClonedTint(applied: nil)
+near(recoveredCold.blue[steps - 1], 1, 0.001, "cold bedtime unscaled")
+let untouched = neutralRamp.withoutClonedTint(applied: bedtime)
+near(untouched.blue[steps - 1], 1, 0.001, "real neutral kept")
+near(untouched.green[steps / 2], 0.5, 0.02, "real neutral mid")
+let curve = identityRamp(steps).map { pow($0, 1 / 2.2) }
+let profile = GammaRamp(red: curve, green: curve, blue: curve)
+let keptProfile = profile.withoutClonedTint(applied: nil)
+near(keptProfile.blue[steps / 2], curve[steps / 2], 0.001, "profile kept")
+let clonedCurve = GammaRamp(
+    red: scaled(curve, by: bedtime.red),
+    green: scaled(curve, by: bedtime.green),
+    blue: scaled(curve, by: bedtime.blue)
+)
+let recoveredCurve = clonedCurve.withoutClonedTint(applied: nil)
+near(recoveredCurve.blue[steps / 2], curve[steps / 2], 0.02, "cloned curve unscaled")
+
 if failures.isEmpty {
     print("ok sunrise \(rise.hour!):\(String(format: "%02d", rise.minute!)) sunset \(set.hour!):\(String(format: "%02d", set.minute!))")
     exit(0)
