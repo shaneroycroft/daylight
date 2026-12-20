@@ -74,52 +74,61 @@ enum MenuIcon {
     }
 
     private static func measure(_ name: String, pointSize: CGFloat) -> MeasuredSymbol? {
-        let configuration = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
-        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(configuration) else { return nil }
-        let size = symbol.size
-        let scale: CGFloat = 4
-        let pixelsWide = max(1, Int((size.width * scale).rounded(.up)))
-        let pixelsHigh = max(1, Int((size.height * scale).rounded(.up)))
-        guard let rep = NSBitmapImageRep(
-            bitmapDataPlanes: nil,
-            pixelsWide: pixelsWide,
-            pixelsHigh: pixelsHigh,
-            bitsPerSample: 8,
-            samplesPerPixel: 4,
-            hasAlpha: true,
-            isPlanar: false,
-            colorSpaceName: .deviceRGB,
-            bytesPerRow: 0,
-            bitsPerPixel: 0
-        ) else { return nil }
-        rep.size = size
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        symbol.draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .sourceOver, fraction: 1)
-        NSGraphicsContext.restoreGraphicsState()
+        autoreleasepool {
+            let configuration = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .regular)
+            guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                .withSymbolConfiguration(configuration) else { return nil }
+            let size = symbol.size
+            let scale: CGFloat = 4
+            let pixelsWide = max(1, Int((size.width * scale).rounded(.up)))
+            let pixelsHigh = max(1, Int((size.height * scale).rounded(.up)))
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pixelsWide,
+                pixelsHigh: pixelsHigh,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ) else { return nil }
+            rep.size = size
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+            symbol.draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .sourceOver, fraction: 1)
+            NSGraphicsContext.restoreGraphicsState()
 
-        var minX = pixelsWide
-        var minY = pixelsHigh
-        var maxX = -1
-        var maxY = -1
-        for y in 0..<pixelsHigh {
-            for x in 0..<pixelsWide {
-                guard let color = rep.colorAt(x: x, y: y), color.alphaComponent > 0.15 else { continue }
-                minX = min(minX, x)
-                maxX = max(maxX, x)
-                minY = min(minY, y)
-                maxY = max(maxY, y)
+            guard let data = rep.bitmapData else { return nil }
+            let bytesPerRow = rep.bytesPerRow
+            let bytesPerPixel = max(4, rep.bitsPerPixel / 8)
+            let alphaThreshold: UInt8 = 38 // ~0.15 * 255
+
+            var minX = pixelsWide
+            var minY = pixelsHigh
+            var maxX = -1
+            var maxY = -1
+            for y in 0..<pixelsHigh {
+                let rowOffset = y * bytesPerRow
+                for x in 0..<pixelsWide {
+                    if data[rowOffset + x * bytesPerPixel + 3] > alphaThreshold {
+                        if x < minX { minX = x }
+                        if x > maxX { maxX = x }
+                        if y < minY { minY = y }
+                        if y > maxY { maxY = y }
+                    }
+                }
             }
+            guard maxX >= 0 else { return nil }
+            // Bitmap rows run top-down. Convert to AppKit's bottom-left origin.
+            let ink = NSRect(
+                x: CGFloat(minX) / scale,
+                y: size.height - CGFloat(maxY + 1) / scale,
+                width: CGFloat(maxX - minX + 1) / scale,
+                height: CGFloat(maxY - minY + 1) / scale
+            )
+            return MeasuredSymbol(image: symbol, ink: ink)
         }
-        guard maxX >= 0 else { return nil }
-        // colorAt counts rows from the top. Convert to AppKit's bottom-left origin.
-        let ink = NSRect(
-            x: CGFloat(minX) / scale,
-            y: size.height - CGFloat(maxY + 1) / scale,
-            width: CGFloat(maxX - minX + 1) / scale,
-            height: CGFloat(maxY - minY + 1) / scale
-        )
-        return MeasuredSymbol(image: symbol, ink: ink)
     }
 }

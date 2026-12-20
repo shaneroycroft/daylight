@@ -19,7 +19,10 @@ final class PreferencesController: NSViewController {
     private let loginCheckbox = NSButton(checkboxWithTitle: "Start Daylight at login", target: nil, action: nil)
     private let searchButton = NSButton()
     private let skipPopup = NSPopUpButton()
+    private let skipAdd = NSButton()
     private let skipRemove = NSButton()
+    private let pauseButton = NSButton()
+    private let resetNudgeButton = NSButton()
     private var shownSkipIDs: [String] = []
     private let badge = SkyBadgeView()
     private let graph = DayGraphView()
@@ -65,12 +68,17 @@ final class PreferencesController: NSViewController {
         presetPopup.target = self
         presetPopup.action = #selector(presetChanged)
         presetPopup.controlSize = .regular
+        presetPopup.addItem(withTitle: "Custom colors")
+        for preset in ColorPoints.presets {
+            presetPopup.addItem(withTitle: preset.name)
+        }
 
         slider.minValue = ColorPoints.minimumKelvin
         slider.maxValue = ColorPoints.maximumKelvin
         slider.isContinuous = true
         slider.target = self
         slider.action = #selector(sliderMoved)
+        slider.setAccessibilityLabel("Color temperature")
 
         bands.segmentCount = 3
         bands.trackingMode = .selectOne
@@ -93,6 +101,7 @@ final class PreferencesController: NSViewController {
 
         let locate = NSButton()
         locate.image = NSImage(systemSymbolName: "location.fill", accessibilityDescription: "Use where you are")
+        locate.toolTip = "Use current location"
         locate.bezelStyle = .rounded
         locate.controlSize = .small
         locate.target = self
@@ -103,14 +112,29 @@ final class PreferencesController: NSViewController {
         searchButton.target = self
         searchButton.action = #selector(search)
 
-        let earlier = symbolButton("chevron.down", "Earlier", #selector(wakeEarlier))
-        let later = symbolButton("chevron.up", "Later", #selector(wakeLater))
-        let warmEarlier = symbolButton("chevron.down", "Earlier evening", #selector(warmEarlier))
-        let warmLater = symbolButton("chevron.up", "Later evening", #selector(warmLater))
+        let earlier = symbolButton("chevron.down", "Earlier", #selector(wakeEarlier), repeating: true)
+        let later = symbolButton("chevron.up", "Later", #selector(wakeLater), repeating: true)
+        let warmEarlier = symbolButton("chevron.down", "Earlier evening", #selector(warmEarlier), repeating: true)
+        let warmLater = symbolButton("chevron.up", "Later evening", #selector(warmLater), repeating: true)
 
         loginCheckbox.target = self
         loginCheckbox.action = #selector(loginToggled)
         loginCheckbox.font = body
+
+        resetNudgeButton.title = "Reset nudge"
+        resetNudgeButton.bezelStyle = .rounded
+        resetNudgeButton.controlSize = .small
+        resetNudgeButton.target = self
+        resetNudgeButton.action = #selector(resetNudge)
+        resetNudgeButton.isHidden = true
+
+        pauseButton.title = "Pause"
+        pauseButton.bezelStyle = .rounded
+        pauseButton.target = self
+        pauseButton.action = #selector(togglePause)
+
+        let quit = NSButton(title: "Quit", target: self, action: #selector(quitApp))
+        quit.bezelStyle = .rounded
 
         let done = NSButton(title: "Done", target: self, action: #selector(closePanel))
         done.bezelStyle = .rounded
@@ -146,8 +170,14 @@ final class PreferencesController: NSViewController {
         skipPopup.action = #selector(skipSelectionChanged)
         skipPopup.controlSize = .regular
         skipPopup.font = body
-        let skipAdd = symbolButton("plus", "Add the app in front", #selector(addSkippedApp))
+        skipAdd.image = NSImage(systemSymbolName: "plus", accessibilityDescription: "Add the app in front")
+        skipAdd.bezelStyle = .rounded
+        skipAdd.controlSize = .small
+        skipAdd.contentTintColor = .labelColor
+        skipAdd.target = self
+        skipAdd.action = #selector(addSkippedApp)
         skipRemove.image = NSImage(systemSymbolName: "minus", accessibilityDescription: "Remove the selected app")
+        skipRemove.toolTip = "Remove selected skipped app"
         skipRemove.bezelStyle = .rounded
         skipRemove.controlSize = .small
         skipRemove.target = self
@@ -172,13 +202,17 @@ final class PreferencesController: NSViewController {
         locationRow.alignment = .centerY
         locationField.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let footer = NSStackView(views: [loginCheckbox, NSView(), done])
+        let footer = NSStackView(views: [loginCheckbox, NSView(), pauseButton, quit, done])
         footer.orientation = .horizontal
         footer.alignment = .centerY
+        footer.spacing = 6
+
+        let topRule = hairline()
+        let bottomRule = hairline()
 
         let stack = NSStackView(views: [
-            header, sliderRow, bands, detailLabel, graph, wakeRow, warmRow,
-            hairline(), locationRow, skipRow, coordinateLabel, noticeLabel, hairline(), footer,
+            header, sliderRow, bands, detailLabel, resetNudgeButton, graph, wakeRow, warmRow,
+            topRule, locationRow, skipRow, coordinateLabel, noticeLabel, bottomRule, footer,
         ])
         stack.orientation = .vertical
         stack.alignment = .centerX
@@ -186,13 +220,14 @@ final class PreferencesController: NSViewController {
         stack.edgeInsets = NSEdgeInsets(top: 18, left: 22, bottom: 16, right: 22)
         stack.setCustomSpacing(6, after: header)
         stack.setCustomSpacing(8, after: sliderRow)
-        stack.setCustomSpacing(18, after: bands)
-        stack.setCustomSpacing(12, after: detailLabel)
+        stack.setCustomSpacing(16, after: bands)
+        stack.setCustomSpacing(8, after: detailLabel)
+        stack.setCustomSpacing(12, after: resetNudgeButton)
         stack.setCustomSpacing(16, after: graph)
         stack.setCustomSpacing(8, after: wakeRow)
         stack.setCustomSpacing(14, after: warmRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        for row in [header, sliderRow, locationRow, skipRow, footer] {
+        for row in [header, sliderRow, locationRow, skipRow, footer, topRule, bottomRule] {
             row.translatesAutoresizingMaskIntoConstraints = false
         }
         root.addSubview(stack)
@@ -210,8 +245,15 @@ final class PreferencesController: NSViewController {
             footer.widthAnchor.constraint(equalTo: header.widthAnchor),
             graph.widthAnchor.constraint(equalTo: header.widthAnchor),
             detailLabel.widthAnchor.constraint(equalTo: header.widthAnchor),
+            topRule.widthAnchor.constraint(equalTo: header.widthAnchor),
+            bottomRule.widthAnchor.constraint(equalTo: header.widthAnchor),
         ])
         reload()
+    }
+
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        model.endPreview()
     }
 
     override func viewDidLayout() {
@@ -230,6 +272,11 @@ final class PreferencesController: NSViewController {
         wakeLabel.stringValue = model.wakeLabel
         warmLabel.stringValue = model.warmLabel
         reloadSkipPopup()
+        if let appName = model.lastOtherName {
+            skipAdd.toolTip = "Skip \(appName)"
+        } else {
+            skipAdd.toolTip = "Switch to an app, then click + to skip it"
+        }
         slider.doubleValue = model.sliderKelvin
         bands.selectedSegment = AppModel.Band.allCases.firstIndex(of: model.band) ?? 0
         if locationField.currentEditor() == nil {
@@ -238,18 +285,18 @@ final class PreferencesController: NSViewController {
         searchButton.title = model.isSearching ? "…" : "Search"
         searchButton.isEnabled = !model.isSearching
         loginCheckbox.state = model.launchAtLogin ? .on : .off
+        pauseButton.title = model.isPaused ? "Resume" : "Pause"
+        pauseButton.toolTip = model.isPaused ? "Resume Daylight" : "Pause Daylight for an hour"
+        resetNudgeButton.isHidden = model.nudgeOffset == 0
         badge.phase = model.phase
         graph.samples = model.samples
         graph.sunUp = model.sunUp
+        graph.axisLabels = model.axisLabels
         graph.nowFraction = model.nowFraction
         graph.daylightLabel = model.daylightLabel
+        graph.isDimmed = model.isPaused || model.hold != .none
         graph.needsDisplay = true
 
-        presetPopup.removeAllItems()
-        presetPopup.addItem(withTitle: "Custom colors")
-        for preset in ColorPoints.presets {
-            presetPopup.addItem(withTitle: preset.name)
-        }
         presetPopup.selectItem(withTitle: model.presetName)
 
         if !model.notice.isEmpty {
@@ -271,11 +318,16 @@ final class PreferencesController: NSViewController {
 
     @objc private func sliderMoved() {
         guard !reloading else { return }
-        model.sliderKelvin = slider.doubleValue
+        if let type = NSApp.currentEvent?.type, type == .leftMouseDown || type == .leftMouseDragged {
+            model.previewSlider(slider.doubleValue)
+        } else {
+            model.commitSlider(slider.doubleValue)
+        }
     }
 
     @objc private func bandChanged() {
         guard !reloading, bands.selectedSegment >= 0 else { return }
+        model.endPreview()
         model.band = AppModel.Band.allCases[bands.selectedSegment]
         reload()
     }
@@ -299,9 +351,23 @@ final class PreferencesController: NSViewController {
 
     @objc private func skipSelectionChanged() {}
 
+    @objc private func togglePause() {
+        if model.isPaused {
+            model.resume()
+        } else {
+            model.pauseForAnHour()
+        }
+    }
+
+    @objc private func resetNudge() { model.resetNudge() }
+
+    @objc private func quitApp() { NSApp.terminate(nil) }
+
     private func reloadSkipPopup() {
         if shownSkipIDs == model.skippedBundleIDs, skipPopup.numberOfItems > 0 {
-            skipRemove.isEnabled = !model.skippedBundleIDs.isEmpty
+            let hasApps = !model.skippedBundleIDs.isEmpty
+            skipPopup.isEnabled = hasApps
+            skipRemove.isEnabled = hasApps
             return
         }
         shownSkipIDs = model.skippedBundleIDs
@@ -309,14 +375,16 @@ final class PreferencesController: NSViewController {
         skipPopup.removeAllItems()
         if model.skippedBundleIDs.isEmpty {
             skipPopup.addItem(withTitle: "No apps")
+            skipPopup.isEnabled = false
         } else {
+            skipPopup.isEnabled = true
             for id in model.skippedBundleIDs {
                 skipPopup.addItem(withTitle: model.appName(for: id))
                 skipPopup.lastItem?.representedObject = id
             }
         }
-        if let selected, skipPopup.itemArray.contains(where: { $0.representedObject as? String == selected }) {
-            skipPopup.selectItem(at: skipPopup.itemArray.firstIndex { $0.representedObject as? String == selected } ?? 0)
+        if let selected, let index = skipPopup.itemArray.firstIndex(where: { $0.representedObject as? String == selected }) {
+            skipPopup.selectItem(at: index)
         }
         skipRemove.isEnabled = !model.skippedBundleIDs.isEmpty
     }
@@ -335,7 +403,7 @@ final class PreferencesController: NSViewController {
 
     @objc private func closePanel() { onDone() }
 
-    private func symbolButton(_ name: String, _ description: String, _ action: Selector) -> NSButton {
+    private func symbolButton(_ name: String, _ description: String, _ action: Selector, repeating: Bool = false) -> NSButton {
         let button = NSButton()
         button.image = NSImage(systemSymbolName: name, accessibilityDescription: description)
         button.bezelStyle = .rounded
@@ -343,6 +411,10 @@ final class PreferencesController: NSViewController {
         button.contentTintColor = .labelColor
         button.target = self
         button.action = action
+        if repeating {
+            button.isContinuous = true
+            button.setPeriodicDelay(0.4, interval: 0.1)
+        }
         return button
     }
 
@@ -374,8 +446,10 @@ private final class PanelView: NSView {
 final class DayGraphView: NSView {
     var samples: [Double] = []
     var sunUp: [ClosedRange<Double>] = []
+    var axisLabels: [(fraction: Double, text: String)] = []
     var nowFraction = 0.0
     var daylightLabel = ""
+    var isDimmed = false
 
     override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 112) }
@@ -411,13 +485,17 @@ final class DayGraphView: NSView {
         fill.line(to: NSPoint(x: plot.maxX, y: plot.maxY))
         fill.close()
 
+        let dimFactor: CGFloat = isDimmed ? 0.45 : 1.0
         let sand = dark
-            ? NSColor(srgbRed: 0.55, green: 0.42, blue: 0.26, alpha: 0.92)
-            : NSColor(srgbRed: 0.89, green: 0.76, blue: 0.58, alpha: 0.95)
-        let stroke = NSColor.white.withAlphaComponent(dark ? 0.78 : 0.95)
+            ? NSColor(srgbRed: 0.55, green: 0.42, blue: 0.26, alpha: 0.92 * dimFactor)
+            : NSColor(srgbRed: 0.89, green: 0.76, blue: 0.58, alpha: 0.95 * dimFactor)
+        let stroke = NSColor.white.withAlphaComponent((dark ? 0.78 : 0.95) * dimFactor)
         let caption = dark
             ? NSColor.white.withAlphaComponent(0.78)
             : NSColor.black.withAlphaComponent(0.55)
+        let axisCaption = dark
+            ? NSColor.white.withAlphaComponent(0.45)
+            : NSColor.black.withAlphaComponent(0.42)
 
         NSGraphicsContext.saveGraphicsState()
         card.addClip()
@@ -428,12 +506,27 @@ final class DayGraphView: NSView {
         stroke.setStroke()
         curve.stroke()
 
-        let nowIndex = min(samples.count - 1, Int((nowFraction * Double(samples.count - 1)).rounded()))
+        let axisAttributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular),
+            .foregroundColor: axisCaption,
+        ]
+        for marker in axisLabels {
+            let nsText = marker.text as NSString
+            let textSize = nsText.size(withAttributes: axisAttributes)
+            let rawX: CGFloat = marker.fraction == 0
+                ? 8
+                : bounds.width * CGFloat(marker.fraction) - textSize.width / 2
+            let clampedX = min(max(8, rawX), max(8, bounds.width - textSize.width - 8))
+            nsText.draw(at: NSPoint(x: clampedX, y: 6), withAttributes: axisAttributes)
+        }
+
+        let nowIndex = min(samples.count - 1, max(0, Int((nowFraction * Double(samples.count - 1)).rounded())))
+        let clampedNowX = min(max(plot.minX + 7, plot.minX + plot.width * nowFraction), plot.maxX - 7)
         let now = NSPoint(
-            x: plot.minX + plot.width * nowFraction,
+            x: clampedNowX,
             y: plot.minY + plot.height * (1 - height(for: samples[nowIndex]))
         )
-        NSColor(srgbRed: 0.93, green: 0.58, blue: 0.28, alpha: 1).setFill()
+        NSColor(srgbRed: 0.93, green: 0.58, blue: 0.28, alpha: isDimmed ? 0.5 : 1).setFill()
         NSBezierPath(ovalIn: NSRect(x: now.x - 6, y: now.y - 6, width: 12, height: 12)).fill()
 
         let baseline = bounds.height - 5
@@ -467,8 +560,12 @@ final class DayGraphView: NSView {
                 .font: NSFont.systemFont(ofSize: 13),
                 .foregroundColor: caption,
             ]
-            (daylightLabel as NSString).draw(
-                at: NSPoint(x: bounds.width * first.lowerBound + 8, y: plot.maxY - 24),
+            let nsLabel = daylightLabel as NSString
+            let textSize = nsLabel.size(withAttributes: attributes)
+            let desiredX = bounds.width * first.lowerBound + 8
+            let clampedX = min(max(8, desiredX), max(8, bounds.width - textSize.width - 8))
+            nsLabel.draw(
+                at: NSPoint(x: clampedX, y: plot.maxY - 24),
                 withAttributes: attributes
             )
         }
@@ -476,46 +573,71 @@ final class DayGraphView: NSView {
     }
 
     private func height(for kelvin: Double) -> Double {
-        let scaled = (min(7000, max(1000, kelvin)) - 1000) / 6000
-        return 0.18 + scaled * 0.46
+        let range = ColorPoints.maximumKelvin - ColorPoints.minimumKelvin
+        let scaled = (min(ColorPoints.maximumKelvin, max(ColorPoints.minimumKelvin, kelvin)) - ColorPoints.minimumKelvin) / range
+        return 0.18 + scaled * 0.60
     }
 }
 
 final class SkyBadgeView: NSView {
-    var phase: SkyPhase = .night { didSet { needsDisplay = true } }
+    var phase: SkyPhase = .night {
+        didSet {
+            guard phase != oldValue else { return }
+            cachedPhase = nil
+            cachedImage = nil
+            needsDisplay = true
+        }
+    }
+
+    private var cachedPhase: SkyPhase?
+    private var cachedImage: NSImage?
 
     override var intrinsicContentSize: NSSize { NSSize(width: 36, height: 36) }
 
     override func draw(_ dirtyRect: NSRect) {
         let sky: NSColor
-        let symbol: String
-        let glyph: NSColor
         switch phase {
         case .day:
             sky = NSColor(srgbRed: 0.55, green: 0.74, blue: 0.90, alpha: 1)
-            symbol = "sun.max.fill"
-            glyph = NSColor(srgbRed: 0.96, green: 0.72, blue: 0.22, alpha: 1)
         case .rising:
             sky = NSColor(srgbRed: 0.96, green: 0.78, blue: 0.52, alpha: 1)
-            symbol = "sunrise.fill"
-            glyph = NSColor(srgbRed: 0.55, green: 0.28, blue: 0.08, alpha: 1)
         case .setting:
             sky = NSColor(srgbRed: 0.90, green: 0.50, blue: 0.32, alpha: 1)
-            symbol = "sunset.fill"
-            glyph = NSColor(srgbRed: 0.42, green: 0.16, blue: 0.08, alpha: 1)
         case .night:
             sky = NSColor(srgbRed: 0.22, green: 0.32, blue: 0.52, alpha: 1)
-            symbol = "moon.fill"
-            glyph = .white
         }
         sky.setFill()
         NSBezierPath(ovalIn: bounds).fill()
 
-        let size = NSImage.SymbolConfiguration(pointSize: 16, weight: .medium)
-        let tint = NSImage.SymbolConfiguration(paletteColors: [glyph])
-        guard let image = NSImage(systemSymbolName: symbol, accessibilityDescription: phase.title)?
-            .withSymbolConfiguration(size.applying(tint)) else { return }
+        guard let image = symbolImage(for: phase) else { return }
         let side: CGFloat = 18
         image.draw(in: NSRect(x: bounds.midX - side / 2, y: bounds.midY - side / 2, width: side, height: side))
+    }
+
+    private func symbolImage(for phase: SkyPhase) -> NSImage? {
+        if cachedPhase == phase, let cachedImage { return cachedImage }
+        let symbol: String
+        let glyph: NSColor
+        switch phase {
+        case .day:
+            symbol = "sun.max.fill"
+            glyph = NSColor(srgbRed: 0.96, green: 0.72, blue: 0.22, alpha: 1)
+        case .rising:
+            symbol = "sunrise.fill"
+            glyph = NSColor(srgbRed: 0.55, green: 0.28, blue: 0.08, alpha: 1)
+        case .setting:
+            symbol = "sunset.fill"
+            glyph = NSColor(srgbRed: 0.42, green: 0.16, blue: 0.08, alpha: 1)
+        case .night:
+            symbol = "moon.fill"
+            glyph = .white
+        }
+        let size = NSImage.SymbolConfiguration(pointSize: 16, weight: .medium)
+        let tint = NSImage.SymbolConfiguration(paletteColors: [glyph])
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: phase.title)?
+            .withSymbolConfiguration(size.applying(tint))
+        cachedPhase = phase
+        cachedImage = image
+        return image
     }
 }

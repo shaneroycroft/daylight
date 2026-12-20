@@ -17,6 +17,13 @@ final class GammaController {
     /// back a table Daylight already wrote. A profile change made while Daylight
     /// is running is picked up on the next launch.
     private var originals: [String: SavedTable] = [:]
+    private var keyCache: [CGDirectDisplayID: String] = [:]
+    private var scratchRed: [CGGammaValue] = []
+    private var scratchGreen: [CGGammaValue] = []
+    private var scratchBlue: [CGGammaValue] = []
+    private var readRed = [CGGammaValue](repeating: 0, count: 256)
+    private var readGreen = [CGGammaValue](repeating: 0, count: 256)
+    private var readBlue = [CGGammaValue](repeating: 0, count: 256)
     private var appliedGains: RGBGains?
     private var appliedIDs: [CGDirectDisplayID] = []
     private var ignoreDisplayChangesUntil = Date.distantPast
@@ -37,20 +44,24 @@ final class GammaController {
         let gains = WhitePoint.gains(kelvin: kelvin)
         let ids = Self.onlineDisplays()
         if !force, lastError == nil, gains == appliedGains, ids == appliedIDs { return }
+        if ids != appliedIDs { keyCache.removeAll(keepingCapacity: true) }
         markWrote()
 
         var failed = false
         for id in ids {
             let original = originalTable(for: id)
-            var red = [CGGammaValue](repeating: 0, count: original.red.count)
-            var green = [CGGammaValue](repeating: 0, count: original.green.count)
-            var blue = [CGGammaValue](repeating: 0, count: original.blue.count)
-            for index in original.red.indices {
-                red[index] = compose(original.red[index], gain: gains.red)
-                green[index] = compose(original.green[index], gain: gains.green)
-                blue[index] = compose(original.blue[index], gain: gains.blue)
+            let count = original.red.count
+            if scratchRed.count != count {
+                scratchRed = [CGGammaValue](repeating: 0, count: count)
+                scratchGreen = [CGGammaValue](repeating: 0, count: count)
+                scratchBlue = [CGGammaValue](repeating: 0, count: count)
             }
-            if !write(red: red, green: green, blue: blue, to: id) { failed = true }
+            for index in 0..<count {
+                scratchRed[index] = compose(original.red[index], gain: gains.red)
+                scratchGreen[index] = compose(original.green[index], gain: gains.green)
+                scratchBlue[index] = compose(original.blue[index], gain: gains.blue)
+            }
+            if !write(red: scratchRed, green: scratchGreen, blue: scratchBlue, to: id) { failed = true }
         }
         if failed {
             lastError = "This display ignored the color change."
@@ -65,6 +76,7 @@ final class GammaController {
 
     func restore() {
         markWrote()
+        keyCache.removeAll(keepingCapacity: true)
         for id in Self.onlineDisplays() {
             guard let table = originals[key(for: id)] else { continue }
             _ = write(red: table.red, green: table.green, blue: table.blue, to: id)
@@ -81,13 +93,15 @@ final class GammaController {
         guard gains == appliedGains, ids == appliedIDs else { return false }
         for id in ids {
             guard let original = originals[key(for: id)],
-                  let live = readTable(for: id),
-                  live.red.count == original.red.count,
-                  !live.red.isEmpty else { return false }
-            for index in [live.red.count / 2, live.red.count - 1] {
-                if !close(live.red[index], compose(original.red[index], gain: gains.red)) { return false }
-                if !close(live.green[index], compose(original.green[index], gain: gains.green)) { return false }
-                if !close(live.blue[index], compose(original.blue[index], gain: gains.blue)) { return false }
+                  let count = readLiveSamples(for: id),
+                  count == original.red.count,
+                  count > 1 else { return false }
+            let mid = count / 2
+            let last = count - 1
+            for index in [mid, last] {
+                if !close(readRed[index], compose(original.red[index], gain: gains.red)) { return false }
+                if !close(readGreen[index], compose(original.green[index], gain: gains.green)) { return false }
+                if !close(readBlue[index], compose(original.blue[index], gain: gains.blue)) { return false }
             }
         }
         return true
@@ -131,15 +145,12 @@ final class GammaController {
         )
     }
 
-    private func readTable(for id: CGDirectDisplayID) -> SavedTable? {
-        let capacity = 256
-        var red = [CGGammaValue](repeating: 0, count: capacity)
-        var green = [CGGammaValue](repeating: 0, count: capacity)
-        var blue = [CGGammaValue](repeating: 0, count: capacity)
+    private func readLiveSamples(for id: CGDirectDisplayID) -> Int? {
+        let capacity = readRed.count
         var count: UInt32 = 0
-        let error = red.withUnsafeMutableBufferPointer { redPointer in
-            green.withUnsafeMutableBufferPointer { greenPointer in
-                blue.withUnsafeMutableBufferPointer { bluePointer in
+        let error = readRed.withUnsafeMutableBufferPointer { redPointer in
+            readGreen.withUnsafeMutableBufferPointer { greenPointer in
+                readBlue.withUnsafeMutableBufferPointer { bluePointer in
                     CGGetDisplayTransferByTable(
                         id,
                         UInt32(capacity),
@@ -152,10 +163,15 @@ final class GammaController {
             }
         }
         guard error == .success, count > 1 else { return nil }
+        return Int(count)
+    }
+
+    private func readTable(for id: CGDirectDisplayID) -> SavedTable? {
+        guard let count = readLiveSamples(for: id) else { return nil }
         return SavedTable(
-            red: Array(red.prefix(Int(count))),
-            green: Array(green.prefix(Int(count))),
-            blue: Array(blue.prefix(Int(count)))
+            red: Array(readRed.prefix(count)),
+            green: Array(readGreen.prefix(count)),
+            blue: Array(readBlue.prefix(count))
         )
     }
 
@@ -184,10 +200,15 @@ final class GammaController {
     /// The symbol is on macOS 10.15 and later, and it stays stable when a display's
     /// ID changes after wake. Vendor, model, serial, and unit are the fallback.
     private func key(for id: CGDirectDisplayID) -> String {
+        if let cached = keyCache[id] { return cached }
+        let resolved: String
         if let uuid = Self.displayUUID?(id)?.takeRetainedValue() {
-            return CFUUIDCreateString(nil, uuid) as String
+            resolved = CFUUIDCreateString(nil, uuid) as String
+        } else {
+            resolved = "\(CGDisplayVendorNumber(id)).\(CGDisplayModelNumber(id)).\(CGDisplaySerialNumber(id)).\(CGDisplayUnitNumber(id))"
         }
-        return "\(CGDisplayVendorNumber(id)).\(CGDisplayModelNumber(id)).\(CGDisplaySerialNumber(id)).\(CGDisplayUnitNumber(id))"
+        keyCache[id] = resolved
+        return resolved
     }
 
     private static let displayUUID: (@convention(c) (UInt32) -> Unmanaged<CFUUID>?)? = {
