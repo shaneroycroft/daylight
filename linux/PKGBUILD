@@ -1,0 +1,32 @@
+# Maintainer: Shane Roycroft
+pkgname=daylight
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Minimalist Linux daemon and CLI that warms the display with the sun (Wayland, X11, E-Ink frontlight)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/shaneroycroft/daylight"
+license=('MIT')
+makedepends=('cargo')
+optdepends=(
+  'libx11: X11 XRandR gamma backend'
+  'libxrandr: X11 XRandR gamma backend'
+)
+source=()
+
+build() {
+  cd "${startdir}"
+  cargo build --release --offline
+}
+
+check() {
+  cd "${startdir}"
+  cargo test --release --offline
+}
+
+package() {
+  cd "${startdir}"
+  install -Dm755 target/release/daylightd "${pkgdir}/usr/bin/daylightd"
+  install -Dm755 target/release/daylightctl "${pkgdir}/usr/bin/daylightctl"
+  install -Dm644 systemd/daylightd.service "${pkgdir}/usr/lib/systemd/user/daylightd.service"
+  install -Dm644 config.example.toml "${pkgdir}/usr/share/doc/${pkgname}/config.example.toml"
+}

@@ -1,0 +1,19 @@
+# Daylight Linux configuration (~/.config/daylight/config.toml)
+latitude = 43.6500
+longitude = -79.3800
+
+# Color temperatures (1900 K – 6500 K, 50 K steps)
+daytime_k = 6500
+sunset_k = 3400
+bedtime_k = 2300
+
+# Daily wake time and earliest evening warm-up (24h HH:MM)
+wake = "08:00"
+warm_not_before = "17:00"
+
+# Output backend: auto | wayland | x11 | sysfs | dry-run
+backend = "auto"
+
+# Optional explicit sysfs paths for dual warm/cool E-Ink frontlights:
+# warm_led = "/sys/class/backlight/frontlight-warm"
+# cool_led = "/sys/class/backlight/frontlight-cool"
