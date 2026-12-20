@@ -2,8 +2,8 @@ import CoreLocation
 import Foundation
 
 final class LocationService: NSObject, CLLocationManagerDelegate {
-    private let manager = CLLocationManager()
-    private let geocoder = CLGeocoder()
+    private var manager: CLLocationManager?
+    private var geocoder: CLGeocoder?
     var onPlace: ((String, CLLocation, Bool) -> Void)?
     var onFailure: ((String) -> Void)?
     private var waitingForAuthorization = false
@@ -11,13 +11,17 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     private var pendingFollowsDevice = false
     private var reportFailure = true
 
-    override init() {
-        super.init()
-        manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyKilometer
+    private func ensureManager() -> CLLocationManager {
+        if let manager { return manager }
+        let created = CLLocationManager()
+        created.delegate = self
+        created.desiredAccuracy = kCLLocationAccuracyKilometer
+        manager = created
+        return created
     }
 
     func requestCurrent() {
+        let manager = ensureManager()
         pendingFollowsDevice = true
         reportFailure = true
         switch manager.authorizationStatus {
@@ -34,6 +38,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
 
     /// One fix after wake. Does nothing until the user has already allowed location.
     func refreshIfAuthorized() {
+        let manager = ensureManager()
         switch manager.authorizationStatus {
         case .authorized, .authorizedAlways:
             pendingFollowsDevice = true
@@ -55,16 +60,19 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         let request = requestID
         pendingFollowsDevice = false
         reportFailure = true
-        geocoder.cancelGeocode()
-        geocoder.geocodeAddressString(trimmed) { [weak self] marks, _ in
+        geocoder?.cancelGeocode()
+        let activeGeocoder = CLGeocoder()
+        geocoder = activeGeocoder
+        activeGeocoder.geocodeAddressString(trimmed) { [weak self] marks, _ in
             DispatchQueue.main.async {
-                guard self?.requestID == request else { return }
+                guard let self, self.requestID == request else { return }
+                self.geocoder = nil
                 guard let mark = marks?.first, let location = mark.location else {
-                    self?.onFailure?("No matching place.")
+                    self.onFailure?("No matching place.")
                     return
                 }
                 let name = mark.locality ?? mark.name ?? trimmed
-                self?.onPlace?(name, location, false)
+                self.onPlace?(name, location, false)
             }
         }
     }
@@ -88,12 +96,15 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         guard let location = locations.last else { return }
         let request = requestID
         let follows = pendingFollowsDevice
-        geocoder.cancelGeocode()
-        geocoder.reverseGeocodeLocation(location) { [weak self] marks, _ in
+        geocoder?.cancelGeocode()
+        let activeGeocoder = CLGeocoder()
+        geocoder = activeGeocoder
+        activeGeocoder.reverseGeocodeLocation(location) { [weak self] marks, _ in
             DispatchQueue.main.async {
-                guard self?.requestID == request else { return }
+                guard let self, self.requestID == request else { return }
+                self.geocoder = nil
                 let name = marks?.first?.locality ?? marks?.first?.name ?? "Current location"
-                self?.onPlace?(name, location, follows)
+                self.onPlace?(name, location, follows)
             }
         }
     }

@@ -84,19 +84,175 @@ public struct Schedule: Sendable {
     /// color across the hour around sunset, then to bedtime over the next 90 minutes.
     /// The morning ease back to daytime finishes at wake.
     public func kelvin(at date: Date) -> Double {
-        let today = moment(on: date)
-        if today.alwaysUp { return points.daytime }
-        if today.alwaysDown { return points.bedtime }
+        let calendar = makeCalendar()
+        var cache = DayCache()
+        return kelvin(at: date, calendar: calendar, cache: &cache)
+    }
 
-        let wakeToday = wake(on: date)
-        let sunset = colorSunset(on: date)
+    /// True while the color is moving between daytime, sunset, and bedtime.
+    public func isRamping(at date: Date) -> Bool {
+        let calendar = makeCalendar()
+        var cache = DayCache()
+        let today = dayInfo(for: date, calendar: calendar, cache: &cache)
+        if today.moment.alwaysUp || today.moment.alwaysDown { return false }
+        if inEveningRamp(date, sunset: today.colorSunset) { return true }
+        let yesterday = dayByAdding(-1, to: date, calendar: calendar)
+        if inEveningRamp(date, sunset: dayInfo(for: yesterday, calendar: calendar, cache: &cache).colorSunset) {
+            return true
+        }
+        return date >= today.wake.addingTimeInterval(-60 * 60) && date < today.wake
+    }
+
+    /// Next sunrise strictly after `date`. Polar night has none.
+    public func nextSunrise(after date: Date) -> Date? {
+        let calendar = makeCalendar()
+        for offset in 0...2 {
+            let day = dayByAdding(offset, to: date, calendar: calendar)
+            if let sunrise = moment(on: day).sunrise, sunrise > date { return sunrise }
+        }
+        return nil
+    }
+
+    /// Next wake strictly after `date`.
+    public func nextWake(after date: Date) -> Date {
+        let calendar = makeCalendar()
+        let today = wake(on: date, calendar: calendar)
+        if today > date { return today }
+        return wake(on: dayByAdding(1, to: date, calendar: calendar), calendar: calendar)
+    }
+
+    /// Soonest color milestone after `date`: sunset color, bedtime color, or daytime at wake.
+    public func upcomingChange(after date: Date) -> UpcomingChange? {
+        let calendar = makeCalendar()
+        var cache = DayCache()
+        var best: UpcomingChange?
+        for offset in -1...1 {
+            let day = dayByAdding(offset, to: date, calendar: calendar)
+            let info = dayInfo(for: day, calendar: calendar, cache: &cache)
+            if info.moment.alwaysUp || info.moment.alwaysDown { continue }
+            if let sunset = info.colorSunset {
+                consider(sunset.addingTimeInterval(30 * 60), "sunset", after: date, best: &best)
+                consider(sunset.addingTimeInterval(120 * 60), "bedtime", after: date, best: &best)
+            }
+            consider(info.wake, "daytime", after: date, best: &best)
+        }
+        return best
+    }
+
+    /// Soonest icon or color boundary after `date`, so a sleeping timer still wakes for the phase mark.
+    public func nextEvent(after date: Date) -> Date {
+        let calendar = makeCalendar()
+        var cache = DayCache()
+        var best: Date?
+        func consider(_ candidate: Date?) {
+            guard let candidate, candidate > date else { return }
+            if best == nil || candidate < best! { best = candidate }
+        }
+        for offset in -1...1 {
+            let day = dayByAdding(offset, to: date, calendar: calendar)
+            let info = dayInfo(for: day, calendar: calendar, cache: &cache)
+            let solar = info.moment
+            consider(solar.sunrise)
+            consider(solar.sunset)
+            if let sunrise = solar.sunrise {
+                consider(sunrise.addingTimeInterval(-45 * 60))
+                consider(sunrise.addingTimeInterval(30 * 60))
+            }
+            if let sunset = solar.sunset {
+                consider(sunset.addingTimeInterval(-60 * 60))
+            }
+            if let color = info.colorSunset {
+                consider(color.addingTimeInterval(-30 * 60))
+                consider(color.addingTimeInterval(30 * 60))
+                consider(color.addingTimeInterval(120 * 60))
+            }
+            consider(info.wake)
+            consider(info.wake.addingTimeInterval(-60 * 60))
+        }
+        return best ?? date.addingTimeInterval(15 * 60)
+    }
+
+    public func cycle(containing date: Date) -> DayCycle {
+        let calendar = makeCalendar()
+        var cache = DayCache()
+        return cycle(containing: date, calendar: calendar, cache: &cache)
+    }
+
+    public func samples(containing date: Date, count: Int) -> [Double] {
+        let calendar = makeCalendar()
+        var cache = DayCache()
+        let cycle = cycle(containing: date, calendar: calendar, cache: &cache)
+        let span = cycle.end.timeIntervalSince(cycle.start)
+        guard count > 1, span > 0 else { return [kelvin(at: date, calendar: calendar, cache: &cache)] }
+        return (0..<count).map { index in
+            let t = Double(index) / Double(count - 1)
+            return kelvin(at: cycle.start.addingTimeInterval(span * t), calendar: calendar, cache: &cache)
+        }
+    }
+
+    private struct DayKey: Hashable {
+        var year: Int
+        var month: Int
+        var day: Int
+    }
+
+    private struct DayInfo {
+        var moment: SolarMoment
+        var wake: Date
+        var colorSunset: Date?
+    }
+
+    private struct DayCache {
+        var entries: [DayKey: DayInfo] = [:]
+    }
+
+    private func makeCalendar() -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        return calendar
+    }
+
+    private func dayByAdding(_ days: Int, to date: Date, calendar: Calendar) -> Date {
+        calendar.date(byAdding: .day, value: days, to: date) ?? date.addingTimeInterval(Double(days) * 86_400)
+    }
+
+    private func dayInfo(for date: Date, calendar: Calendar, cache: inout DayCache) -> DayInfo {
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        let key = DayKey(year: parts.year ?? 0, month: parts.month ?? 0, day: parts.day ?? 0)
+        if let existing = cache.entries[key] {
+            return existing
+        }
+        let solar = moment(on: date)
+        let wakeDate = wake(on: date, calendar: calendar)
+        let colorSet: Date?
+        if let sunset = solar.sunset {
+            let earliestStart = clock(on: sunset, minutes: warmNotBeforeMinutes, calendar: calendar)
+            let earliestSunset = earliestStart.addingTimeInterval(30 * 60)
+            colorSet = sunset >= earliestSunset ? sunset : earliestSunset
+        } else {
+            colorSet = nil
+        }
+        let info = DayInfo(moment: solar, wake: wakeDate, colorSunset: colorSet)
+        cache.entries[key] = info
+        return info
+    }
+
+    private func kelvin(at date: Date, calendar: Calendar, cache: inout DayCache) -> Double {
+        let today = dayInfo(for: date, calendar: calendar, cache: &cache)
+        if today.moment.alwaysUp { return points.daytime }
+        if today.moment.alwaysDown { return points.bedtime }
+
+        let wakeToday = today.wake
+        let sunset = today.colorSunset
 
         if let sunset, date >= sunset {
-            return night(date, sunset: sunset, nextWake: wakeToday.addingTimeInterval(86_400))
+            let tomorrow = dayByAdding(1, to: date, calendar: calendar)
+            let nextWake = dayInfo(for: tomorrow, calendar: calendar, cache: &cache).wake
+            return night(date, sunset: sunset, nextWake: nextWake)
         }
-        if let sunrise = today.sunrise, date < sunrise {
-            let yesterday = date.addingTimeInterval(-86_400)
-            if let sunset = colorSunset(on: yesterday) {
+        if let sunrise = today.moment.sunrise, date < sunrise {
+            let yesterday = dayByAdding(-1, to: date, calendar: calendar)
+            if let sunset = dayInfo(for: yesterday, calendar: calendar, cache: &cache).colorSunset {
                 return night(date, sunset: sunset, nextWake: wakeToday)
             }
             return points.bedtime
@@ -113,119 +269,27 @@ public struct Schedule: Sendable {
         return points.daytime
     }
 
-    /// True while the color is moving between daytime, sunset, and bedtime.
-    public func isRamping(at date: Date) -> Bool {
-        let today = moment(on: date)
-        if today.alwaysUp || today.alwaysDown { return false }
-        if inEveningRamp(date, sunset: colorSunset(on: date)) { return true }
-        if inEveningRamp(date, sunset: colorSunset(on: date.addingTimeInterval(-86_400))) { return true }
-        let wakeToday = wake(on: date)
-        return date >= wakeToday.addingTimeInterval(-60 * 60) && date < wakeToday
-    }
-
-    /// Next sunrise strictly after `date`. Polar night has none.
-    public func nextSunrise(after date: Date) -> Date? {
-        for offset in 0...2 {
-            let day = date.addingTimeInterval(Double(offset) * 86_400)
-            if let sunrise = moment(on: day).sunrise, sunrise > date { return sunrise }
-        }
-        return nil
-    }
-
-    /// Next wake strictly after `date`.
-    public func nextWake(after date: Date) -> Date {
-        let today = wake(on: date)
-        if today > date { return today }
-        return today.addingTimeInterval(86_400)
-    }
-
-    /// Soonest color milestone after `date`: sunset color, bedtime color, or daytime at wake.
-    public func upcomingChange(after date: Date) -> UpcomingChange? {
-        var best: UpcomingChange?
-        for offset in -1...1 {
-            let day = date.addingTimeInterval(Double(offset) * 86_400)
-            let solar = moment(on: day)
-            if solar.alwaysUp || solar.alwaysDown { continue }
-            if let sunset = colorSunset(on: day) {
-                consider(sunset.addingTimeInterval(30 * 60), "sunset", after: date, best: &best)
-                consider(sunset.addingTimeInterval(120 * 60), "bedtime", after: date, best: &best)
-            }
-            consider(wake(on: day), "daytime", after: date, best: &best)
-        }
-        return best
-    }
-
-    /// Soonest icon or color boundary after `date`, so a sleeping timer still wakes for the phase mark.
-    public func nextEvent(after date: Date) -> Date {
-        var best: Date?
-        func consider(_ candidate: Date?) {
-            guard let candidate, candidate > date else { return }
-            if best == nil || candidate < best! { best = candidate }
-        }
-        for offset in -1...1 {
-            let day = date.addingTimeInterval(Double(offset) * 86_400)
-            let solar = moment(on: day)
-            consider(solar.sunrise)
-            consider(solar.sunset)
-            if let sunrise = solar.sunrise {
-                consider(sunrise.addingTimeInterval(-45 * 60))
-                consider(sunrise.addingTimeInterval(30 * 60))
-            }
-            if let sunset = solar.sunset {
-                consider(sunset.addingTimeInterval(-60 * 60))
-            }
-            if let color = colorSunset(on: day) {
-                consider(color.addingTimeInterval(-30 * 60))
-                consider(color.addingTimeInterval(30 * 60))
-                consider(color.addingTimeInterval(120 * 60))
-            }
-            let wake = wake(on: day)
-            consider(wake)
-            consider(wake.addingTimeInterval(-60 * 60))
-        }
-        return best ?? date.addingTimeInterval(15 * 60)
-    }
-
-    public func cycle(containing date: Date) -> DayCycle {
-        let start = mostRecentWake(onOrBefore: date)
-        let end = start.addingTimeInterval(86_400)
-        let sun = moment(on: start)
+    private func cycle(containing date: Date, calendar: Calendar, cache: inout DayCache) -> DayCycle {
+        let start = mostRecentWake(onOrBefore: date, calendar: calendar)
+        let end = wake(on: dayByAdding(1, to: start, calendar: calendar), calendar: calendar)
+        let sun = dayInfo(for: start, calendar: calendar, cache: &cache).moment
         var intervals: [ClosedRange<TimeInterval>] = []
         if sun.alwaysUp {
             intervals = [0...1]
         } else {
+            let span = end.timeIntervalSince(start)
             for offset in [-1, 0, 1] {
-                let day = start.addingTimeInterval(Double(offset) * 86_400)
-                let sample = moment(on: day)
+                let day = dayByAdding(offset, to: start, calendar: calendar)
+                let sample = dayInfo(for: day, calendar: calendar, cache: &cache).moment
                 guard let rise = sample.sunrise, let set = sample.sunset else { continue }
                 let lower = max(rise, start)
                 let upper = min(set, end)
-                if upper > lower {
-                    let span = end.timeIntervalSince(start)
+                if upper > lower, span > 0 {
                     intervals.append((lower.timeIntervalSince(start) / span)...(upper.timeIntervalSince(start) / span))
                 }
             }
         }
         return DayCycle(start: start, end: end, daylight: sun.daylight, sunUp: intervals)
-    }
-
-    public func samples(containing date: Date, count: Int) -> [Double] {
-        let cycle = cycle(containing: date)
-        let span = cycle.end.timeIntervalSince(cycle.start)
-        guard count > 1, span > 0 else { return [kelvin(at: date)] }
-        return (0..<count).map { index in
-            let t = Double(index) / Double(count - 1)
-            return kelvin(at: cycle.start.addingTimeInterval(span * t))
-        }
-    }
-
-    /// Sunset used by the color curve. The icon still uses the real sunset.
-    /// The ramp starts 30 minutes before this instant, so the floor is that start.
-    private func colorSunset(on date: Date) -> Date? {
-        guard let sunset = moment(on: date).sunset else { return nil }
-        let earliestStart = clock(on: sunset, minutes: warmNotBeforeMinutes)
-        let earliestSunset = earliestStart.addingTimeInterval(30 * 60)
-        return sunset >= earliestSunset ? sunset : earliestSunset
     }
 
     private func inEveningRamp(_ date: Date, sunset: Date?) -> Bool {
@@ -242,9 +306,7 @@ public struct Schedule: Sendable {
         }
     }
 
-    private func clock(on date: Date, minutes: Int) -> Date {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
+    private func clock(on date: Date, minutes: Int, calendar: Calendar) -> Date {
         var parts = calendar.dateComponents([.year, .month, .day], from: date)
         parts.hour = minutes / 60
         parts.minute = minutes % 60
@@ -283,20 +345,14 @@ public struct Schedule: Sendable {
         return lerp(points.bedtime, points.daytime, t)
     }
 
-    private func mostRecentWake(onOrBefore date: Date) -> Date {
-        let today = wake(on: date)
+    private func mostRecentWake(onOrBefore date: Date, calendar: Calendar) -> Date {
+        let today = wake(on: date, calendar: calendar)
         if date >= today { return today }
-        return today.addingTimeInterval(-86_400)
+        return wake(on: dayByAdding(-1, to: date, calendar: calendar), calendar: calendar)
     }
 
-    private func wake(on date: Date) -> Date {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        var parts = calendar.dateComponents([.year, .month, .day], from: date)
-        parts.hour = wakeMinutes / 60
-        parts.minute = wakeMinutes % 60
-        parts.second = 0
-        return calendar.date(from: parts) ?? date
+    private func wake(on date: Date, calendar: Calendar) -> Date {
+        clock(on: date, minutes: wakeMinutes, calendar: calendar)
     }
 
     private func moment(on date: Date) -> SolarMoment {
@@ -399,15 +455,16 @@ public enum ClockCopy {
 
         let moment = Solar.moment(latitude: latitude, longitude: longitude, on: now, timeZone: timeZone)
         let sunText: String
-        if let sunset = moment.sunset, now < sunset {
-            sunText = "Sunset in \(spell(sunset.timeIntervalSince(now)))"
-        } else if let sunrise = moment.sunrise, now < sunrise {
+        if let sunrise = moment.sunrise, now < sunrise {
             sunText = "Sunrise in \(spell(sunrise.timeIntervalSince(now)))"
+        } else if let sunset = moment.sunset, now < sunset {
+            sunText = "Sunset in \(spell(sunset.timeIntervalSince(now)))"
         } else {
+            let tomorrowDate = calendar.date(byAdding: .day, value: 1, to: now) ?? now.addingTimeInterval(86_400)
             let tomorrow = Solar.moment(
                 latitude: latitude,
                 longitude: longitude,
-                on: now.addingTimeInterval(86_400),
+                on: tomorrowDate,
                 timeZone: timeZone
             )
             if let sunrise = tomorrow.sunrise {

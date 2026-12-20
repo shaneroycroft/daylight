@@ -196,6 +196,31 @@ let clonedCurve = GammaRamp(
 let recoveredCurve = clonedCurve.withoutClonedTint(applied: nil)
 near(recoveredCurve.blue[steps / 2], curve[steps / 2], 0.02, "cloned curve unscaled")
 
+// Pre-dawn copy must report upcoming sunrise, not sunset.
+let preDawnDetail = ClockCopy.detail(
+    now: date(3, 0),
+    wakeMinutes: 8 * 60,
+    kelvin: 2300,
+    latitude: 43.65,
+    longitude: -79.38,
+    timeZone: toronto
+)
+expect(preDawnDetail.hasPrefix("Sunrise in "), "pre-dawn copy \(preDawnDetail)")
+
+// Cached samples(containing:count:) must match kelvin(at:) across the cycle.
+let span = cycle.end.timeIntervalSince(cycle.start)
+for index in samples.indices {
+    let t = Double(index) / Double(samples.count - 1)
+    let sampleDate = cycle.start.addingTimeInterval(span * t)
+    near(samples[index], custom.kelvin(at: sampleDate), 0.001, "cached sample \(index)")
+}
+
+// DST spring-forward in America/Toronto (2026-03-08): nextWake must stay at 8:00 local time.
+let beforeDST = calendar.date(from: DateComponents(year: 2026, month: 3, day: 7, hour: 22, minute: 0))!
+let dstWake = schedule.nextWake(after: beforeDST)
+let dstWakeParts = calendar.dateComponents([.day, .hour, .minute], from: dstWake)
+expect(dstWakeParts.day == 8 && dstWakeParts.hour == 8 && dstWakeParts.minute == 0, "DST nextWake \(dstWakeParts)")
+
 if failures.isEmpty {
     print("ok sunrise \(rise.hour!):\(String(format: "%02d", rise.minute!)) sunset \(set.hour!):\(String(format: "%02d", set.minute!))")
     exit(0)

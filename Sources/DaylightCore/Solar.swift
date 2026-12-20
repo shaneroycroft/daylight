@@ -44,8 +44,8 @@ public enum Solar {
             return SolarMoment(sunrise: nil, sunset: nil, alwaysUp: false, alwaysDown: true)
         case let (.hours(rise), .hours(set)):
             return SolarMoment(
-                sunrise: date(year: year, month: month, day: dayOfMonth, universalHours: rise, timeZone: timeZone),
-                sunset: date(year: year, month: month, day: dayOfMonth, universalHours: set, timeZone: timeZone),
+                sunrise: date(year: year, month: month, day: dayOfMonth, universalHours: rise, timeZone: timeZone, calendar: calendar),
+                sunset: date(year: year, month: month, day: dayOfMonth, universalHours: set, timeZone: timeZone, calendar: calendar),
                 alwaysUp: false,
                 alwaysDown: false
             )
@@ -107,10 +107,9 @@ public enum Solar {
         month: Int,
         day: Int,
         universalHours: Double,
-        timeZone: TimeZone
+        timeZone: TimeZone,
+        calendar: Calendar
     ) -> Date {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
         let noon = calendar.date(from: DateComponents(year: year, month: month, day: day, hour: 12)) ?? Date()
         let offset = Double(timeZone.secondsFromGMT(for: noon)) / 3600
         var local = wrap(universalHours, 24) + offset
