@@ -1,0 +1,25 @@
+[package]
+name = "daylight"
+version = "1.0.0"
+edition = "2021"
+description = "Minimalist Linux daemon and CLI that warms the display with the sun (Wayland, X11, and dual-LED E-Ink frontlight)."
+license = "MIT"
+
+[lib]
+name = "daylight"
+path = "src/lib.rs"
+
+[[bin]]
+name = "daylightd"
+path = "src/bin/daylightd.rs"
+
+[[bin]]
+name = "daylightctl"
+path = "src/bin/daylightctl.rs"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

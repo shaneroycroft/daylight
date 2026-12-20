@@ -1,0 +1,12 @@
+[Unit]
+Description=Daylight display warmth daemon
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/daylightd
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target
